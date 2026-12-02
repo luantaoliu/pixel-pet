@@ -147,6 +147,26 @@ export function createPet(options: PetOptions = {}): PetController {
     pounceCursor: options.pounceCursor ?? true,
   });
 
+  const energyKey = hasDom && options.petId ? `pixel-pet:energy:${options.petId}` : null;
+  if (energyKey) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(energyKey) ?? 'null');
+      if (saved && Number.isFinite(saved.energy) && saved.energy >= 0 && saved.energy <= 1 &&
+        Number.isFinite(saved.savedAt) && saved.savedAt > 0) {
+        brain.mood.energy = saved.energy;
+        brain.recoverEnergy(Date.now() - saved.savedAt);
+      }
+    } catch { /* Storage may be unavailable in embedded pages. */ }
+  }
+
+  function saveEnergy(): void {
+    if (!energyKey) return;
+    const savedAt = hiddenAt ?? Date.now();
+    try {
+      localStorage.setItem(energyKey, JSON.stringify({ energy: brain.mood.energy, savedAt }));
+    } catch { /* The pet can still play in memory. */ }
+  }
+
   const propUrlCache = new Map<string, string>();
   const propEls = new Map<number, HTMLDivElement>();
 
@@ -627,6 +647,7 @@ export function createPet(options: PetOptions = {}): PetController {
     if (!prop || prop.phase === 'swatted' || prop.phase === 'consumed' || prop.phase === 'carried') return;
     (event.currentTarget as HTMLElement | null)?.setPointerCapture(event.pointerId);
 
+    if (prop.def.draggable) propManager.dragTo(prop, prop.x, prop.y, performance.now());
     propDrag = {
       uid,
       pointerId: event.pointerId,
@@ -664,10 +685,8 @@ export function createPet(options: PetOptions = {}): PetController {
 
     const layout = getLayout();
     const pt = toStageCoords(event.clientX, event.clientY);
-    prop.phase = 'dragged';
-    prop.surfaceId = null;
-    prop.x = clamp(pt.x, 16, layout.viewportWidth - 16);
-    prop.y = clamp(pt.y + prop.height * 0.4, 24, layout.viewportHeight);
+    propManager.dragTo(prop, clamp(pt.x, 16, layout.viewportWidth - 16),
+      clamp(pt.y + prop.height * 0.4, 24, layout.viewportHeight), now);
     prop.rotation = clamp(-propDrag.vx * 0.04, -35, 35);
   }
 
@@ -695,7 +714,7 @@ export function createPet(options: PetOptions = {}): PetController {
   // ---------------------------------------------------------------------------
 
   function onWindowPointerMove(event: PointerEvent): void {
-    if (event.pointerType !== 'mouse') return;
+    if (event.pointerType !== 'mouse' || propDrag) return;
     const pt = toStageCoords(event.clientX, event.clientY);
     brain.onPointerTrack(pt.x, pt.y, performance.now());
   }
@@ -727,13 +746,14 @@ export function createPet(options: PetOptions = {}): PetController {
   function onVisibilityChange(): void {
     const now = performance.now();
     if (document.hidden) {
-      hiddenAt = now;
+      hiddenAt = Date.now();
+      saveEnergy();
       lastFrameTime = 0;
     } else {
       lastFrameTime = 0;
       markLayoutDirty();
       if (hiddenAt !== null) {
-        const awayMs = now - hiddenAt;
+        const awayMs = Date.now() - hiddenAt;
         hiddenAt = null;
         brain.onReturnFromBackground(awayMs, now);
       }
@@ -848,6 +868,7 @@ export function createPet(options: PetOptions = {}): PetController {
       facing: physics.facing,
       surfaceLabel: surface?.label ?? '空中',
       mood: { ...brain.mood },
+      propScores: brain.propScores,
       activeProps: propManager.props.length,
       soundEnabled: soundEngine.enabled,
     };
@@ -856,6 +877,7 @@ export function createPet(options: PetOptions = {}): PetController {
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
+    saveEnergy();
     if (hasDom) {
       cancelAnimationFrame(rafId);
       closeMenu();
@@ -864,6 +886,7 @@ export function createPet(options: PetOptions = {}): PetController {
       stageEl?.remove();
       stageEl = null;
       mediaQuery?.removeEventListener('change', onReducedMotionChange);
+      window.removeEventListener('pagehide', saveEnergy);
       window.removeEventListener('resize', onWindowResize);
       window.removeEventListener('scroll', onWindowScroll, true);
       window.removeEventListener('pointermove', onWindowPointerMove);
@@ -978,6 +1001,7 @@ export function createPet(options: PetOptions = {}): PetController {
     });
     syncResizeObserver();
 
+    window.addEventListener('pagehide', saveEnergy);
     window.addEventListener('resize', onWindowResize, { passive: true });
     window.addEventListener('scroll', onWindowScroll, { passive: true, capture: true });
     window.addEventListener('pointermove', onWindowPointerMove, { passive: true });

@@ -74,13 +74,49 @@ export class PropAI {
     return true;
   }
 
+  // Goal arbitration follows Yuka's Think.arbitrate: compare each available target
+  // with leaving it alone. A small bias for the current target prevents flip-flopping.
+  bestPropScore = 0;
+  leaveScore = 0;
+
+  private selectTarget(host: PropAIHost, now: number): ActiveProp | null {
+    this.leaveScore = 0.12 + 0.65 * (1 - host.mood.energy) ** 2;
+    this.bestPropScore = 0;
+    let best: ActiveProp | null = null;
+    for (const prop of this.props.props) {
+      if (prop.phase === 'consumed' || prop.phase === 'swatted') continue;
+      if (prop.phase === 'carried') {
+        this.bestPropScore = 1;
+        return prop;
+      }
+      const treat = prop.def.kind === 'treat';
+      if (host.activity === 'sulk' && !treat) continue;
+      const dx = prop.x - this.physics.x;
+      const dy = prop.y - (this.physics.y - 36);
+      const proximity = 1 / (1 + Math.hypot(dx, dy) / 650);
+      let score = treat ? 0.95 : host.mood.energy * (0.65 + 0.35 * host.species.temperament.playfulness);
+      if (prop.phase === 'dragged') {
+        const age = now - (prop.dragMotion?.at ?? prop.createdAt);
+        score *= 1.6 * clamp(1 - age / 3200, 0, 1);
+      }
+      score *= proximity;
+      if (this.activePropUid === prop.uid) score *= 1.2;
+      if (score > this.bestPropScore) {
+        this.bestPropScore = score;
+        best = prop;
+      }
+    }
+    return this.bestPropScore > this.leaveScore ? best : null;
+  }
+
   /** Runs prop pursuit / interaction when an active prop exists. Returns true when prop AI owns this frame. */
   step(host: PropAIHost, dt: number, now: number, layout: WorldLayout): boolean {
-    const targetProp = this.props.getPrimaryTarget();
     const act = host.activity;
+    const targetProp = this.selectTarget(host, now);
 
     if (
       !targetProp ||
+      act === 'sleep' || act === 'nod-off' ||
       act === 'angry' ||
       act === 'held' ||
       act === 'bonk' ||
@@ -88,7 +124,7 @@ export class PropAI {
     ) {
       if (this.activePropUid !== null) {
         this.activePropUid = null;
-        if (act === 'chase-prop' || act === 'crouch-prop') {
+        if (act === 'chase-prop' || act === 'crouch-prop' || act === 'idle-stand' || act === 'bat-prop' || act === 'swat-prop') {
           host.enter(host.species.temperament.pride > 0.5 ? 'groom' : 'sit', 1500, now, {
             priority: 1,
             force: true,
@@ -151,16 +187,22 @@ export class PropAI {
     if (prop.phase === 'dragged') {
       const dx = prop.x - this.physics.x;
       if (Math.abs(dx) > 10) this.physics.facing = dx > 0 ? 1 : -1;
-      if (Math.abs(dx) > 36) {
-        host.enter('chase-prop', Infinity, now, { priority: 2, force: true });
+      const stillMs = now - (prop.dragMotion?.at ?? prop.createdAt);
+      const height = Math.abs(prop.y - (this.physics.y - 36));
+      const reachable = height < 110 && prop.x >= currentSurface.left - 36 && prop.x <= currentSurface.right + 36;
+      let next: PetActivity = 'idle-stand';
+      if (reachable && stillMs < 950) {
+        next = Math.abs(dx) > 36 ? 'chase-prop' : 'crouch-prop';
+      }
+      if (host.activity !== next) host.enter(next, Infinity, now, { priority: 2, force: true });
+      if (next === 'chase-prop') {
         this.physics.walkStep(host.species.personality.chaseSpeed, dt, currentSurface);
-      } else {
-        host.enter('crouch-prop', Infinity, now, { priority: 2, force: true });
+      } else if (next === 'crouch-prop') {
         this.physics.squash.target = 0.82;
-        const distToToy = Math.hypot(prop.x - this.physics.x, prop.y - (this.physics.y - 36));
-        if (distToToy < 82 && !host.isOnCooldown('wandHop', now)) {
-          host.setCooldown('wandHop', 1200, now);
+        if (Math.hypot(dx, height) < 82 && now - host.slotStartedAt >= 180 && !host.isOnCooldown('wandHop', now)) {
+          host.setCooldown('wandHop', 1450, now);
           this.teaseSwatUntil = now + 240;
+          host.mood.energy = Math.max(0.15, host.mood.energy - 0.065);
           this.physics.hop.impulse(-240);
           this.physics.squash.impulse(2.2);
           host.playSound('swat', 0.7);
@@ -178,7 +220,7 @@ export class PropAI {
     }
 
     // Crouch-wiggle before batting / swatting
-    if (host.activity === 'crouch-prop') {
+    if (host.activity === 'crouch-prop' && Number.isFinite(host.slotUntil)) {
       this.physics.facing = prop.x >= this.physics.x ? 1 : -1;
       this.physics.squash.target = 0.8;
       if (now >= host.slotUntil) {

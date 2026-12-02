@@ -121,6 +121,10 @@ export class PetBrain implements PropAIHost {
     return this.slot.until;
   }
 
+  get propScores() {
+    return { play: this.propAI.bestPropScore, leave: this.propAI.leaveScore };
+  }
+
   get gaze(): number {
     return this.lookOffset;
   }
@@ -629,7 +633,13 @@ export class PetBrain implements PropAIHost {
     }
   }
 
+  recoverEnergy(awayMs: number): void {
+    // A full offline rest takes 30 minutes. Ignore backwards wall-clock changes.
+    this.mood.energy = clamp(this.mood.energy + Math.max(0, awayMs) / 1_800_000, 0, 1);
+  }
+
   onReturnFromBackground(awayMs: number, now: number): void {
+    this.recoverEnergy(awayMs);
     if (awayMs < 35000 || this.physics.mode !== 'ground') return;
     if (this.slot.activity === 'sleep') return;
     this.physics.squash.impulse(1.6);
@@ -844,6 +854,7 @@ export class PetBrain implements PropAIHost {
 
   private pickNextAutonomousBehavior(dt: number, now: number, layout: WorldLayout): void {
     const ctx = this.buildContext(dt, now, layout);
+    if (this.mood.energy < 0.42 && this.triggerBehavior('nod-off', layout, now)) return;
     const candidates = resolveSpeciesBehaviors(this.species)
       .map(spec => ({ spec, weight: Math.max(0, spec.weight(ctx)) }))
       .filter(entry => entry.weight > 0);
@@ -877,7 +888,7 @@ export class PetBrain implements PropAIHost {
   }
 
   private updateGaze(now: number): void {
-    const activeProp = this.props.getPrimaryTarget();
+    const activeProp = this.props.props.find(p => p.uid === this.propAI.activePropUid);
     if (activeProp) {
       const dx = activeProp.x - this.physics.x;
       const worldDir = Math.abs(dx) < 16 ? 0 : Math.sign(dx);

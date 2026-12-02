@@ -209,6 +209,7 @@ function syncCompanion(): void {
 }
 
 primaryPet = createPet({
+  petId: 'playground-cat',
   species: 'cat',
   skin: selectedSkin,
   sound: soundEnabled,
@@ -303,5 +304,8 @@ setInterval(() => {
   const s = primaryPet?.getState();
   if (!s) return;
   const act = activityLabels[s.activity] ?? s.activity;
+  if (s.propScores) {
+    statusTextEl.title = `精力 ${Math.round(s.mood.energy * 100)}% · 玩道具 ${s.propScores.play.toFixed(2)} / 自由活动 ${s.propScores.leave.toFixed(2)}`;
+  }
   statusTextEl.textContent = `${s.skinName} · ${act}`;
 }, 240);

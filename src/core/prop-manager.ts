@@ -19,6 +19,8 @@ export interface ActiveProp {
   surfaceId: string | null;
   /** Playful bats already performed by the pet on this toy. */
   bats: number;
+  /** Last deliberate movement of a held prop, in stage coordinates. */
+  dragMotion?: { x: number; y: number; at: number };
   /** Remaining bites for treats. */
   bitesLeft: number;
   /** Scale factor (shrinks bite by bite when eaten). */
@@ -194,14 +196,15 @@ export class PropManager {
     prop.angularVelocity = vx * 1.4;
   }
 
-  /** Returns the nearest interactive prop the pet can chase or play with. */
-  getPrimaryTarget(): ActiveProp | null {
-    // Prioritize a prop being waved/dragged by the user!
-    const dragged = this.props.find(p => p.phase === 'dragged');
-    if (dragged) return dragged;
-    const carried = this.props.find(p => p.phase === 'carried');
-    if (carried) return carried;
-    return this.props.find(p => p.phase === 'grounded' || p.phase === 'falling') ?? null;
+  dragTo(prop: ActiveProp, x: number, y: number, now: number): void {
+    const motion = prop.dragMotion;
+    if (prop.phase !== 'dragged' || !motion || Math.hypot(x - motion.x, y - motion.y) >= 8) {
+      prop.dragMotion = { x, y, at: now };
+    }
+    prop.phase = 'dragged';
+    prop.surfaceId = null;
+    prop.x = x;
+    prop.y = y;
   }
 
   /** Detects if a fast-falling prop just bonked the pet on the head! */

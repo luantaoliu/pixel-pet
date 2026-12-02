@@ -383,6 +383,8 @@ export interface PetSnapshot {
   facing: -1 | 1;
   surfaceLabel: string;
   mood: Readonly<PetMoodState>;
+  /** Highest prop desirability and the score needed to interrupt autonomous activity. */
+  propScores?: Readonly<{ play: number; leave: number }>;
   activeProps: number;
   soundEnabled: boolean;
 }
@@ -425,6 +427,8 @@ export interface PetController {
 
 /** `createPet(options)` 配置参数 */
 export interface PetOptions {
+  /** Stable ID for restoring this pet's energy after leaving the page. */
+  petId?: string;
   /** 宠物物种：默认 `'cat'`（小猫），也可传入从 `pixel-pet/species/dog` 引入的 `dog` 或自定义物种对象 */
   species?: string | PetSpeciesDefinition;
   /** 宠物毛色（不传则使用物种默认毛色；猫支持 8 款，狗支持 3 款） */

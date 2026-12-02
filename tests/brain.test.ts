@@ -220,6 +220,72 @@ describe('PetBrain core interactions & physics', () => {
     expect(seen.has('pounce-prop')).toBe(true);
   });
 
+  it('watches a still wand, disengages, then responds to renewed movement', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    const wand = rig.props.spawn(layoutWithCard, 'wand')!;
+    const x = rig.physics.x + 16;
+    const y = rig.physics.y - 38;
+    rig.props.dragTo(wand, x, y, now.t);
+    advance(rig, layoutWithCard, 300, now);
+    expect(rig.brain.resolveVisual(now.t).pose).toBe('swat');
+    advance(rig, layoutWithCard, 900, now);
+    expect(rig.brain.activity).toBe('idle-stand');
+    rig.props.dragTo(wand, x + 2, y, now.t);
+    advance(rig, layoutWithCard, 2200, now);
+    expect(rig.brain.propScores.play).toBeLessThan(rig.brain.propScores.leave);
+    expect(rig.brain.activity).toBe('groom');
+    rig.props.dragTo(wand, x + 12, y, now.t);
+    advance(rig, layoutWithCard, 300, now);
+    expect(rig.brain.resolveVisual(now.t).pose).toBe('swat');
+  });
+
+  it('resolves a released wand after a held crouch and completes the normal bat', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    const wand = rig.props.spawn(layoutWithCard, 'wand')!;
+    rig.props.dragTo(wand, rig.physics.x, rig.physics.y - 30, now.t);
+    advance(rig, layoutWithCard, 300, now);
+    wand.phase = 'grounded';
+    wand.surfaceId = cardPlatform.id;
+    wand.y = cardPlatform.y;
+    advance(rig, layoutWithCard, 900, now);
+    expect(wand.bats).toBeGreaterThan(0);
+  });
+
+  it('chooses nearby food over a stale held wand and sleeps through an available toy', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    rig.brain.mood.energy = 0.25;
+    const wand = rig.props.spawn(layoutWithCard, 'wand')!;
+    rig.props.dragTo(wand, rig.physics.x, rig.physics.y - 250, now.t);
+    const fish = rig.props.spawn(layoutWithCard, 'fish', rig.physics.x)!;
+    fish.phase = 'grounded';
+    fish.surfaceId = cardPlatform.id;
+    fish.y = cardPlatform.y;
+    advance(rig, layoutWithCard, 1800, now);
+    expect(fish.phase).toBe('consumed');
+    const activities = advance(rig, layoutWithCard, 11000, now);
+    expect(activities.has('sleep')).toBe(true);
+    expect(rig.brain.mood.energy).toBeGreaterThan(0.4);
+  });
+
+  it('rests after sustained play and can approach the moving wand again after sleep', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    const wand = rig.props.spawn(layoutWithCard, 'wand')!;
+    let slept = false;
+    let resumed = false;
+    for (let i = 0; i < 240; i++) {
+      rig.props.dragTo(wand, rig.physics.x + (i % 2 ? 14 : -14), rig.physics.y - 36, now.t);
+      const activities = advance(rig, layoutWithCard, 250, now);
+      if (slept && activities.has('crouch-prop')) resumed = true;
+      if (activities.has('sleep')) slept = true;
+    }
+    expect(slept).toBe(true);
+    expect(resumed).toBe(true);
+  });
+
   it('flips cat head vertically in belly-up pose so ears rest on the ground', () => {
     const belly = catSpecies.frames.belly!;
     const happy = catSpecies.frames.happy!;
