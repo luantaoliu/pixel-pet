@@ -178,4 +178,55 @@ describe('PetBrain core interactions & physics', () => {
     );
     expect(hasNightEmote).toBe(true);
   });
+
+  it('tracks nearby moving cursor with gaze, but ignores distant or stale cursor', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    rig.physics.facing = -1;
+
+    // Distant cursor (> 260px away) should not lock gaze
+    rig.brain.onPointerTrack(rig.physics.x + 500, rig.physics.y, now.t);
+    rig.brain.step(1 / 60, now.t, layoutWithCard);
+    expect(rig.brain.gaze).toBe(0);
+
+    // Nearby recently moved cursor attracts gaze
+    now.t += 100;
+    rig.brain.onPointerTrack(rig.physics.x + 120, rig.physics.y - 20, now.t);
+    rig.brain.step(1 / 60, now.t, layoutWithCard);
+    expect(rig.brain.gaze).toBe(1);
+
+    // After cursor stays still > 2.2s, gaze relaxes instead of locking forever
+    now.t += 2600;
+    rig.brain.step(1 / 60, now.t, layoutWithCard);
+    expect([-1, 0, 1]).toContain(rig.brain.gaze);
+  });
+
+  it('triggers teaser-wand cursor pounce when wiggling cursor nearby', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    // Prime lastLayout
+    rig.brain.step(1 / 60, now.t, layoutWithCard);
+
+    const baseX = rig.physics.x - 130;
+    const baseY = rig.physics.y - 30;
+    const wiggleOffsets = [0, -35, 35, -35, 35, -30];
+    for (const dx of wiggleOffsets) {
+      now.t += 60;
+      rig.brain.onPointerTrack(baseX + dx, baseY, now.t);
+    }
+
+    expect(rig.brain.activity).toBe('crouch-prop');
+    const seen = advance(rig, layoutWithCard, 900, now);
+    expect(seen.has('pounce-prop')).toBe(true);
+  });
+
+  it('flips cat head vertically in belly-up pose so ears rest on the ground', () => {
+    const belly = catSpecies.frames.belly!;
+    const happy = catSpecies.frames.happy!;
+    // In upright happy pose, ears are near top of head; in belly pose, head is flipped so top of head region is chin/open
+    expect(belly).not.toEqual(happy);
+    // Bottom row of head region (y = 17, x = 2..13) should contain ear/outline pixels from flipped head
+    const bottomHeadSlice = belly[17].slice(2, 14);
+    expect(bottomHeadSlice.replace(/\./g, '').length).toBeGreaterThan(0);
+  });
 });

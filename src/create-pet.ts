@@ -1,4 +1,5 @@
 import { registerBuiltins } from './builtins';
+import { ensureStylesInjected } from './inject-style';
 import { PetBrain } from './core/brain';
 import { ParticleSystem } from './core/particle-system';
 import { globalPetHub, PetHub } from './core/pet-hub';
@@ -87,6 +88,7 @@ interface PropDragState {
  */
 export function createPet(options: PetOptions = {}): PetController {
   registerBuiltins();
+  ensureStylesInjected();
 
   const initialResolved = resolveSpeciesAndSkin(options.species ?? 'cat', options.skin);
   if (!initialResolved) {
@@ -142,6 +144,7 @@ export function createPet(options: PetOptions = {}): PetController {
   const brain = new PetBrain(activeSpecies, physics, propManager, particles, {
     sound: soundEngine,
     circadian: options.circadian ?? true,
+    pounceCursor: options.pounceCursor ?? true,
   });
 
   const propUrlCache = new Map<string, string>();

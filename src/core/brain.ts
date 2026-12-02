@@ -33,6 +33,7 @@ interface ActivitySlot {
 export interface PetBrainOptions {
   sound?: SoundEngine;
   circadian?: boolean;
+  pounceCursor?: boolean;
   /** Injectable clock hour provider (0..23) for deterministic testing. */
   getHour?: () => number;
 }
@@ -48,6 +49,7 @@ export class PetBrain implements PropAIHost {
   species: PetSpeciesDefinition;
   readonly mood: PetMoodState = { affection: 0.35, annoyed: 0, energy: 0.85 };
   circadian: boolean;
+  pounceCursor: boolean;
 
   private readonly propAI: PropAI;
   private readonly sound?: SoundEngine;
@@ -65,10 +67,15 @@ export class PetBrain implements PropAIHost {
   private nextSleepZAt = 0;
   private coyoteFallAt: number | null = null;
   private pendingJump: { surface: PlatformSurface; x: number; triggerAt: number; pounce: boolean } | null = null;
+  private pendingCursorPounce = false;
   private pendingSaveFaceGroom = false;
   private pointerX: number | null = null;
   private pointerY: number | null = null;
   private lastPointerMoveAt = 0;
+  private cursorWiggleSamples: Array<{ x: number; y: number; t: number }> = [];
+  private lastPeerX: number | null = null;
+  private idleGlanceDir: -1 | 0 | 1 = 0;
+  private nextIdleGlanceAt = 0;
   private lookOffset = 0;
   private lastLayout: WorldLayout | null = null;
 
@@ -82,14 +89,16 @@ export class PetBrain implements PropAIHost {
     this.species = species;
     this.sound = options?.sound;
     this.circadian = options?.circadian ?? true;
+    this.pounceCursor = options?.pounceCursor ?? true;
     this.getHour = options?.getHour ?? (() => new Date().getHours());
     this.propAI = new PropAI(physics, props, particles);
 
     const now = performance.now();
     this.lastUserInteractionAt = now;
-    this.lastPointerMoveAt = now;
+    this.lastPointerMoveAt = now - 5000;
     this.nextDecisionAt = now + randomRange(2400, 4000);
     this.nextBlinkAt = now + randomRange(2200, 5000);
+    this.nextIdleGlanceAt = now + randomRange(3200, 6200);
     this.mood.affection = this.loadAffection();
     this.slot = {
       activity: 'rest',
@@ -299,7 +308,67 @@ export class PetBrain implements PropAIHost {
     if (moved) {
       this.lastPointerMoveAt = now;
       this.lastUserInteractionAt = now;
+      this.maybeTriggerCursorPounce(clientX, clientY, now);
     }
+  }
+
+  private maybeTriggerCursorPounce(clientX: number, clientY: number, now: number): void {
+    if (!this.pounceCursor || !this.lastLayout) return;
+    if (
+      this.physics.mode !== 'ground' ||
+      this.slot.locked ||
+      this.pendingJump !== null ||
+      this.propAI.activePropUid !== null ||
+      this.slot.activity === 'sleep' ||
+      this.slot.activity === 'angry' ||
+      this.slot.activity === 'sulk' ||
+      this.slot.activity === 'belly-trap' ||
+      this.isOnCooldown('pounce-cursor', now)
+    ) {
+      return;
+    }
+
+    const dx = clientX - this.physics.x;
+    const dy = clientY - this.physics.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 52 || dist > 260 || Math.abs(dy) > 170) {
+      if (dist > 300) this.cursorWiggleSamples = [];
+      return;
+    }
+
+    this.cursorWiggleSamples.push({ x: clientX, y: clientY, t: now });
+    this.cursorWiggleSamples = this.cursorWiggleSamples.filter(s => now - s.t <= 650);
+    if (this.cursorWiggleSamples.length < 4) return;
+
+    let pathLen = 0;
+    let reversals = 0;
+    let lastDir = 0;
+    for (let i = 1; i < this.cursorWiggleSamples.length; i++) {
+      const stepX = this.cursorWiggleSamples[i].x - this.cursorWiggleSamples[i - 1].x;
+      const stepY = this.cursorWiggleSamples[i].y - this.cursorWiggleSamples[i - 1].y;
+      pathLen += Math.hypot(stepX, stepY);
+      if (Math.abs(stepX) >= 6) {
+        const dir = Math.sign(stepX);
+        if (lastDir !== 0 && dir !== lastDir) reversals++;
+        lastDir = dir;
+      }
+    }
+
+    const isTeasing = (pathLen >= 135 && reversals >= 2) || pathLen >= 220;
+    if (!isTeasing) return;
+
+    const currentSurface =
+      this.lastLayout.allSurfaces.find(s => s.id === this.physics.groundedSurfaceId) ??
+      this.lastLayout.floor;
+    const targetX = clamp(clientX, currentSurface.left, currentSurface.right);
+    if (Math.abs(targetX - this.physics.x) < 36) return;
+
+    this.cursorWiggleSamples = [];
+    this.setCooldown('pounce-cursor', 9500, now);
+    this.pendingCursorPounce = true;
+    this.particles.emitEmote(this.physics.x, this.physics.y - 54, '盯…', '#c4633e');
+    this.playSound('boing', 0.65);
+    this.scheduleJump(currentSurface, targetX, now, true);
   }
 
   onHoverEnter(now: number): void {
@@ -480,6 +549,33 @@ export class PetBrain implements PropAIHost {
 
     if (!event.final) return;
 
+    if (this.pendingCursorPounce) {
+      this.pendingCursorPounce = false;
+      const hitCursor =
+        this.pointerX != null &&
+        this.pointerY != null &&
+        Math.hypot(this.pointerX - this.physics.x, this.pointerY - this.physics.y) < 82;
+      if (hitCursor) {
+        this.particles.emitSlash(
+          this.physics.x + this.physics.facing * 26,
+          this.physics.y - 30,
+          this.physics.facing
+        );
+        this.particles.emitEmote(this.physics.x, this.physics.y - 54, '抓到了!', '#e07569');
+        this.adjustAffection(0.03);
+        this.playSound('swat', 0.85);
+        this.enter('boing', 560, now, { priority: 2, force: true });
+      } else {
+        this.particles.emitEmote(this.physics.x, this.physics.y - 54, '扑空…', '#6b7a72');
+        this.enter('idle-stand', 650, now, { priority: 1, force: true });
+        if (this.species.temperament.pride > 0.45) {
+          this.pendingSaveFaceGroom = true;
+        }
+      }
+      this.nextDecisionAt = now + randomRange(1800, 3200);
+      return;
+    }
+
     const activeLayout = layout ?? this.lastLayout;
     if (activeLayout && this.species.behaviors?.hooks?.onLand) {
       const ctx = this.buildContext(0.016, now, activeLayout);
@@ -510,6 +606,7 @@ export class PetBrain implements PropAIHost {
   /** Multi-pet social encounter reaction triggered by PetHub. */
   onPeerEncounter(other: PeerSnapshot, kind: PeerSocialKind, now: number): void {
     if (this.isBusyForSocial) return;
+    this.lastPeerX = other.x;
     this.physics.facing = other.x >= this.physics.x ? 1 : -1;
     if (kind === 'swat') {
       this.enter('peer-greet', 620, now, { locked: true, priority: 2, force: true });
@@ -781,29 +878,90 @@ export class PetBrain implements PropAIHost {
 
   private updateGaze(now: number): void {
     const activeProp = this.props.getPrimaryTarget();
-    const targetX = activeProp ? activeProp.x : this.pointerX;
-    if (targetX == null) {
+    if (activeProp) {
+      const dx = activeProp.x - this.physics.x;
+      const worldDir = Math.abs(dx) < 16 ? 0 : Math.sign(dx);
+      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      return;
+    }
+
+    const act = this.slot.activity;
+
+    // 1. 双宠打招呼时看向同伴
+    if (act === 'peer-greet' && this.lastPeerX != null) {
+      const dx = this.lastPeerX - this.physics.x;
+      const worldDir = Math.abs(dx) < 16 ? 0 : Math.sign(dx);
+      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      return;
+    }
+
+    // 2. 生闷气时故意扭头不看鼠标
+    if (act === 'sulk' || act === 'angry') {
+      if (this.pointerX != null) {
+        const dx = this.pointerX - this.physics.x;
+        const awayDir = dx >= 0 ? -1 : 1;
+        this.lookOffset = this.physics.facing < 0 ? awayDir : -awayDir;
+      } else {
+        this.lookOffset = 0;
+      }
+      return;
+    }
+
+    // 3. 移动、跳跃、舔毛、睡觉、翻肚皮等状态目视前方，不再像监控一样死盯鼠标
+    if (
+      this.physics.mode !== 'ground' ||
+      act === 'wander' ||
+      act === 'zoomies' ||
+      act === 'jump' ||
+      act === 'fall' ||
+      act === 'pounce-prop' ||
+      act === 'crouch-prop' ||
+      act === 'chase-prop' ||
+      act === 'swat-prop' ||
+      act === 'eat-prop' ||
+      act === 'groom' ||
+      act === 'stretch' ||
+      act === 'sleep' ||
+      act === 'nod-off' ||
+      act === 'dizzy' ||
+      act === 'belly-trap' ||
+      act === 'tail-chase'
+    ) {
       this.lookOffset = 0;
       return;
     }
-    const dx = targetX - this.physics.x;
-    const worldDir = Math.abs(dx) < 16 ? 0 : Math.sign(dx);
-    this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
 
-    if (
-      !activeProp &&
-      this.physics.mode === 'ground' &&
-      (this.slot.activity === 'sit' ||
-        this.slot.activity === 'idle-stand' ||
-        this.slot.activity === 'seek-attention') &&
-      this.pointerY != null &&
-      Math.abs(this.pointerY - this.physics.y) < 220 &&
-      Math.abs(dx) > 52 &&
-      !this.isOnCooldown('turn', now)
-    ) {
-      this.physics.facing = dx > 0 ? 1 : -1;
-      this.setCooldown('turn', 1200, now);
+    // 4. 仅在鼠标靠近（260px 内）且最近刚动过（2.2s 内）时才看鼠标
+    const pointerIdleMs = now - this.lastPointerMoveAt;
+    if (this.pointerX != null && this.pointerY != null && pointerIdleMs < 2200) {
+      const dx = this.pointerX - this.physics.x;
+      const dy = this.pointerY - this.physics.y;
+      if (Math.hypot(dx, dy) < 260) {
+        const worldDir = Math.abs(dx) < 18 ? 0 : Math.sign(dx);
+        this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+
+        // 仅在鼠标刚刚移动且靠近时才自然转头，避免静止时机械反复转身
+        if (
+          pointerIdleMs < 900 &&
+          (act === 'sit' || act === 'idle-stand' || act === 'seek-attention') &&
+          Math.abs(dy) < 180 &&
+          Math.abs(dx) > 64 &&
+          !this.isOnCooldown('turn', now)
+        ) {
+          this.physics.facing = dx > 0 ? 1 : -1;
+          this.setCooldown('turn', 2400, now);
+        }
+        return;
+      }
     }
+
+    // 5. 其余空闲时间偶尔自然左右张望，大部分时间目视前方
+    if (now >= this.nextIdleGlanceAt) {
+      const roll = Math.random();
+      this.idleGlanceDir = roll < 0.7 ? 0 : roll < 0.85 ? -1 : 1;
+      this.nextIdleGlanceAt = now + randomRange(2600, 5400);
+    }
+    this.lookOffset = this.idleGlanceDir;
   }
 
   resolveVisual(now: number): { pose: PetPose; breath: number; shakeX: number } {

@@ -1,9 +1,9 @@
-import '../src/style.css';
 import './style.css';
 import { catSkins, createPet, type PetController } from '../src/index';
-import { dog, dogSkins } from '../src/species/dog';
+// 暂先优先打磨小猫，小狗保留在源码中待后续开放
+// import { dog, dogSkins } from '../src/species/dog';
 
-type SpeciesKey = 'cat' | 'dog';
+type SpeciesKey = 'cat'; // | 'dog'
 
 const activityLabels: Record<string, string> = {
   rest: '趴着',
@@ -109,7 +109,7 @@ app.innerHTML = `
 
       <div class="pg-foot">
         <input class="pg-input" type="text" placeholder="打字看宠物反应…" />
-        <span class="pg-hint">撸背 · 拎起甩 · 狂戳 · 右键菜单</span>
+        <span class="pg-hint">撸背 · 拎起甩 · 晃鼠标逗扑 · 右键菜单</span>
       </div>
     </main>
 
@@ -139,26 +139,15 @@ const codeDrawerEl = document.getElementById('code-drawer')!;
 const toggleCodeBtn = document.getElementById('toggle-code')!;
 
 function buildSnippet(): string {
-  const isDog = selectedSpecies === 'dog';
   if (multiPet) {
+    const secondSkin = selectedSkin === 'tuxedo' ? 'orange' : 'tuxedo';
     return `import { createPet } from 'pixel-pet';
-import { dog } from 'pixel-pet/species/dog';
-import 'pixel-pet/style.css';
 
-createPet({ species: 'cat', skin: '${isDog ? 'tuxedo' : selectedSkin}', sound: ${soundEnabled} });
-createPet({ species: dog, skin: '${isDog ? selectedSkin : 'golden'}', sound: ${soundEnabled} });`;
-  }
-
-  if (isDog) {
-    return `import { createPet } from 'pixel-pet';
-import { dog } from 'pixel-pet/species/dog';
-import 'pixel-pet/style.css';
-
-createPet({ species: dog, skin: '${selectedSkin}'${soundEnabled ? ', sound: true' : ''} });`;
+createPet({ species: 'cat', skin: '${selectedSkin}', sound: ${soundEnabled} });
+createPet({ species: 'cat', skin: '${secondSkin}', sound: ${soundEnabled} });`;
   }
 
   return `import { createPet } from 'pixel-pet';
-import 'pixel-pet/style.css';
 
 createPet({ species: 'cat', skin: '${selectedSkin}'${soundEnabled ? ', sound: true' : ''} });`;
 }
@@ -167,26 +156,18 @@ function renderSpeciesAndSkins(): void {
   speciesRowEl.innerHTML = '';
   const options: Array<{ id: SpeciesKey; label: string }> = [
     { id: 'cat', label: '🐱 小猫' },
-    { id: 'dog', label: '🐶 小狗' },
+    // { id: 'dog', label: '🐶 小狗' },
   ];
   for (const sp of options) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `pg-seg-btn${selectedSpecies === sp.id ? ' is-active' : ''}`;
     btn.textContent = sp.label;
-    btn.addEventListener('click', () => {
-      if (selectedSpecies === sp.id) return;
-      selectedSpecies = sp.id;
-      selectedSkin = sp.id === 'dog' ? 'golden' : 'tuxedo';
-      primaryPet?.setSpecies(sp.id === 'dog' ? dog : 'cat', selectedSkin);
-      syncCompanion();
-      renderSpeciesAndSkins();
-    });
     speciesRowEl.appendChild(btn);
   }
 
   skinPillsEl.innerHTML = '';
-  const skins = selectedSpecies === 'dog' ? dogSkins : catSkins;
+  const skins = catSkins;
   for (const sk of Object.values(skins)) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -197,12 +178,13 @@ function renderSpeciesAndSkins(): void {
     btn.addEventListener('click', () => {
       selectedSkin = sk.id;
       primaryPet?.setSkin(sk.id);
+      syncCompanion();
       renderSpeciesAndSkins();
     });
     skinPillsEl.appendChild(btn);
   }
 
-  signatureLabelEl.textContent = selectedSpecies === 'dog' ? '追尾巴' : '跑酷';
+  signatureLabelEl.textContent = '跑酷';
   liveCodeEl.textContent = buildSnippet();
 }
 
@@ -212,17 +194,16 @@ function syncCompanion(): void {
     companionPet = null;
     return;
   }
-  const companionSpecies = selectedSpecies === 'dog' ? 'cat' : dog;
-  const companionSkin = selectedSpecies === 'dog' ? 'tuxedo' : 'golden';
+  const companionSkin = selectedSkin === 'tuxedo' ? 'orange' : 'tuxedo';
   if (!companionPet) {
     companionPet = createPet({
-      species: companionSpecies,
+      species: 'cat',
       skin: companionSkin,
       sound: soundEnabled,
       propDrop: { enabled: false },
     });
   } else {
-    companionPet.setSpecies(companionSpecies, companionSkin);
+    companionPet.setSpecies('cat', companionSkin);
     companionPet.setSound(soundEnabled);
   }
 }
@@ -247,7 +228,7 @@ document.getElementById('btn-celebrate')!.addEventListener('click', () => {
 });
 
 btnSignatureEl.addEventListener('click', () => {
-  primaryPet?.triggerBehavior(selectedSpecies === 'dog' ? 'tail-chase' : 'zoomies');
+  primaryPet?.triggerBehavior('zoomies');
 });
 
 toggleSoundBtn.addEventListener('click', () => {

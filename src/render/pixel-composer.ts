@@ -14,6 +14,7 @@ export interface PixelLayer {
   x: number;
   y: number;
   recolor?: Readonly<Record<string, string>>;
+  flipY?: boolean;
 }
 
 export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPose>> = {
@@ -46,9 +47,9 @@ export function composeGrid(
 
   for (const layer of layers) {
     if (!layer) continue;
-    const { grid, x: ox, y: oy, recolor } = layer;
+    const { grid, x: ox, y: oy, recolor, flipY } = layer;
     for (let ry = 0; ry < grid.length; ry++) {
-      const row = grid[ry];
+      const row = flipY ? grid[grid.length - 1 - ry] : grid[ry];
       const ty = oy + ry;
       if (ty < 0 || ty >= height) continue;
       for (let rx = 0; rx < row.length; rx++) {

@@ -405,7 +405,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: bodies.belly, x: 12, y: 11 },
     leg(PAW_UP, 12, 9, false),
     leg(PAW_UP, 20, 9, false),
-    { grid: head.happy, x: 2, y: 8 },
+    { grid: head.happy, x: 2, y: 9, flipY: true },
   ]);
 
   const pounce = composeGrid(W, H, [

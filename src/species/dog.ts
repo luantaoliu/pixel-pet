@@ -460,7 +460,7 @@ function buildDogSkin(id: string, name: string, palette: PetPalette, pupilColor 
       { grid: DOG_BELLY_BODY, x: 11, y: 11 },
       stub(STUB_UP, 12, 9, false),
       stub(STUB_UP, 20, 9, false),
-      { grid: head.happy, x: 1, y: 8 },
+      { grid: head.happy, x: 1, y: 9, flipY: true },
     ]),
 
     // Happy munching with stubby legs

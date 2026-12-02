@@ -22,11 +22,10 @@ npm install pixel-pet
 
 ## 快速开始
 
-引入 `createPet` 和样式，一行代码即可在页面养一只奶牛猫：
+引入 `createPet`，一行代码即可在页面养一只奶牛猫：
 
 ```ts
 import { createPet } from 'pixel-pet';
-import 'pixel-pet/style.css';
 
 const pet = createPet();
 ```
@@ -41,7 +40,6 @@ const pet = createPet();
 ```ts
 import { createPet } from 'pixel-pet';
 import { dog } from 'pixel-pet/species/dog';
-import 'pixel-pet/style.css';
 
 // 养一只橘猫
 createPet({ species: 'cat', skin: 'orange' });
@@ -57,7 +55,6 @@ createPet({ species: dog, skin: 'tricolor', sound: true });
 ```ts
 import { createPet } from 'pixel-pet';
 import { dog } from 'pixel-pet/species/dog';
-import 'pixel-pet/style.css';
 
 const cat = createPet({ species: 'cat', skin: 'tuxedo', platforms: ['.card'] });
 const puppy = createPet({ species: dog, skin: 'golden', platforms: ['.card'] });
@@ -135,7 +132,6 @@ pet.destroy();
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
 import { createPet, type PetController } from 'pixel-pet';
-import 'pixel-pet/style.css';
 
 let pet: PetController | null = null;
 
@@ -152,7 +148,6 @@ onBeforeUnmount(() => pet?.destroy());
 ```tsx
 import { useEffect, useRef } from 'react';
 import { createPet, type PetController } from 'pixel-pet';
-import 'pixel-pet/style.css';
 
 export function App() {
   const petRef = useRef<PetController | null>(null);

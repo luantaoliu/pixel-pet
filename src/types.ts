@@ -449,6 +449,8 @@ export interface PetOptions {
   contextMenu?: boolean;
   /** 页面输入框打字时宠物是否转头轻抖耳朵互动（默认 `true`） */
   watchTyping?: boolean;
+  /** 鼠标在附近来回晃动（逗猫棒效果）时是否触发扑鼠标彩蛋（默认 `true`） */
+  pounceCursor?: boolean;
   /** 宠物覆盖层 `z-index` 层级（默认 `40`） */
   zIndex?: number;
   /** 物种切换回调 */
