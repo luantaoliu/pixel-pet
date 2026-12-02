@@ -1,0 +1,83 @@
+{
+  "name": "pixel-pet",
+  "version": "0.1.2",
+  "description": "Zero-dependency pixel-art desktop pet companion with spring physics, dynamic DOM platforms, timed prop drops, 8-bit sound, and multi-pet social encounters.",
+  "author": "luantao <hslven@outlook.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/luantaoliu/pixel-pet#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luantaoliu/pixel-pet.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luantaoliu/pixel-pet/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "module",
+  "keywords": [
+    "pixel-art",
+    "pet",
+    "shimeji",
+    "mascot",
+    "companion",
+    "interactive",
+    "spring-physics",
+    "cat",
+    "dog"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css",
+    "./skins": {
+      "types": "./dist/types/species/cat-skins.d.ts",
+      "import": "./dist/skins.js"
+    },
+    "./props": {
+      "types": "./dist/types/props/builtins.d.ts",
+      "import": "./dist/props.js"
+    },
+    "./species/cat": {
+      "types": "./dist/types/species/cat.d.ts",
+      "import": "./dist/species/cat.js"
+    },
+    "./species/dog": {
+      "types": "./dist/types/species/dog.d.ts",
+      "import": "./dist/species/dog.js"
+    }
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^8.1.5",
+    "vitest": "^3.2.4"
+  },
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "dev:playground": "vite --config vite.playground.config.ts",
+    "build:playground": "vite build --config vite.playground.config.ts",
+    "preview:playground": "vite preview --config vite.playground.config.ts",
+    "build:types": "tsc -p tsconfig.build.json",
+    "build:lib": "vite build",
+    "build": "rm -rf dist && pnpm run build:lib && pnpm run build:types",
+    "prepublishOnly": "pnpm run test && pnpm run build"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

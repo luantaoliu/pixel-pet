@@ -1,0 +1,181 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { builtinBehaviors } from '../src/behaviors/builtins';
+import { registerBehavior } from '../src/behaviors/registry';
+import { PetBrain } from '../src/core/brain';
+import { ParticleSystem } from '../src/core/particle-system';
+import { PetPhysics } from '../src/core/physics';
+import { PropManager } from '../src/core/prop-manager';
+import { SoundEngine } from '../src/core/sound';
+import { builtinProps } from '../src/props/builtins';
+import { registerProp } from '../src/props/registry';
+import { catSpecies } from '../src/species/cat';
+import { registerPet } from '../src/species/registry';
+import type { WorldLayout } from '../src/types';
+
+const cardPlatform = {
+  id: 'p1',
+  label: '商品卡片',
+  element: null,
+  y: 200,
+  left: 180,
+  right: 980,
+  isViewportFloor: false,
+};
+const floor = {
+  id: '__floor__',
+  label: '屏幕底部',
+  element: null,
+  y: 720,
+  left: 64,
+  right: 1216,
+  isViewportFloor: true,
+};
+const layoutWithCard: WorldLayout = {
+  viewportWidth: 1280,
+  viewportHeight: 720,
+  minX: 64,
+  maxX: 1216,
+  minY: 40,
+  platforms: [cardPlatform],
+  floor,
+  allSurfaces: [cardPlatform, floor],
+};
+const layoutNoPlatform: WorldLayout = {
+  viewportWidth: 1280,
+  viewportHeight: 720,
+  minX: 64,
+  maxX: 1216,
+  minY: 40,
+  platforms: [],
+  floor,
+  allSurfaces: [floor],
+};
+
+beforeAll(() => {
+  builtinBehaviors.forEach(registerBehavior);
+  builtinProps.forEach(registerProp);
+  registerPet(catSpecies);
+});
+
+function createRig(opts?: { hour?: number; sound?: boolean }) {
+  const physics = new PetPhysics();
+  const particles = new ParticleSystem();
+  const props = new PropManager({ enabled: false });
+  const sound = new SoundEngine(opts?.sound ?? false);
+  const brain = new PetBrain(catSpecies, physics, props, particles, {
+    sound,
+    circadian: opts?.hour != null,
+    getHour: () => opts?.hour ?? 14,
+  });
+  physics.perch(cardPlatform, 720);
+  return { physics, particles, props, sound, brain };
+}
+
+function advance(
+  rig: ReturnType<typeof createRig>,
+  layout: WorldLayout,
+  ms: number,
+  nowRef: { t: number }
+) {
+  const dt = 1 / 60;
+  const steps = Math.ceil(ms / (dt * 1000));
+  const seen = new Set<string>();
+  for (let i = 0; i < steps; i++) {
+    nowRef.t += dt * 1000;
+    const { footingLost } = rig.physics.reconcileWithLayout(layout);
+    if (footingLost) rig.brain.onFootingLost(nowRef.t);
+    rig.props.step(dt, nowRef.t, layout, false);
+    rig.brain.step(dt, nowRef.t, layout);
+    const land = rig.physics.step(dt, layout);
+    if (land) rig.brain.onLand(land, nowRef.t, layout);
+    rig.particles.step(dt);
+    seen.add(rig.brain.activity);
+  }
+  return seen;
+}
+
+describe('PetBrain core interactions & physics', () => {
+  it('prevents repeated hover re-triggering', () => {
+    const rig = createRig();
+    let t = 1000;
+    let transitions = 0;
+    let prev = rig.brain.activity;
+    for (let i = 0; i < 20; i++) {
+      rig.brain.onHoverEnter(t);
+      if (rig.brain.activity !== prev) {
+        transitions += 1;
+        prev = rig.brain.activity;
+      }
+      t += 40;
+    }
+    expect(transitions).toBeLessThanOrEqual(1);
+  });
+
+  it('transitions from 6 rapid taps to angry -> cold-war sulk -> petting melts sulk', () => {
+    const rig = createRig();
+    const now = { t: 2000 };
+    for (let i = 0; i < 6; i++) {
+      rig.brain.onTap(now.t, layoutWithCard);
+      now.t += 60;
+    }
+    expect(rig.brain.activity).toBe('angry');
+
+    advance(rig, layoutWithCard, 1950, now);
+    expect(rig.brain.activity).toBe('sulk');
+
+    for (let i = 0; i < 16; i++) {
+      rig.brain.onHoverMove(700 + (i % 2) * 20, now.t, layoutWithCard);
+      now.t += 45;
+    }
+    expect(rig.brain.activity).toBe('purr');
+  });
+
+  it('drops to viewport bottom when platform disappears with dual safe/dizzy landing outcomes', () => {
+    let sawSafe = false;
+    let sawCrash = false;
+
+    for (let trial = 0; trial < 25 && !(sawSafe && sawCrash); trial++) {
+      const rig = createRig();
+      const now = { t: 1000 };
+      const seen = advance(rig, layoutNoPlatform, 2600, now);
+      expect(rig.physics.y).toBe(720);
+      expect(rig.physics.groundedSurfaceId).toBe('__floor__');
+      if (seen.has('dizzy')) {
+        sawCrash = true;
+        expect(seen.has('groom')).toBe(true);
+      } else {
+        sawSafe = true;
+      }
+    }
+
+    expect(sawSafe).toBe(true);
+    expect(sawCrash).toBe(true);
+  });
+
+  it('executes zoomies and brakes into calm save-face groom', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    expect(rig.brain.triggerBehavior('zoomies', layoutWithCard, now.t)).toBe(true);
+    const seen = advance(rig, layoutWithCard, 4000, now);
+    expect(seen.has('zoomies')).toBe(true);
+    expect(seen.has('groom')).toBe(true);
+  });
+
+  it('emits colorful confetti on react("celebrate")', () => {
+    const rig = createRig();
+    rig.brain.react('celebrate', undefined, 1000);
+    expect(rig.brain.activity).toBe('celebrate');
+    expect(rig.particles.particles.some(p => p.kind === 'confetti')).toBe(true);
+  });
+
+  it('applies circadian late-night drowsiness boost after 23:00', () => {
+    const rig = createRig({ hour: 23 });
+    const now = { t: 1000 };
+    expect(rig.brain.triggerBehavior('nod-off', layoutWithCard, now.t)).toBe(true);
+    advance(rig, layoutWithCard, 1500, now);
+    const hasNightEmote = rig.particles.particles.some(
+      p => p.kind === 'emote' && catSpecies.personality.emotes.lateNight.includes(p.text ?? '')
+    );
+    expect(hasNightEmote).toBe(true);
+  });
+});

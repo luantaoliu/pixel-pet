@@ -1,0 +1,285 @@
+import type { PlatformSurface, WorldLayout } from '../types';
+import { clamp, DampedSpring } from './spring';
+
+export type BodyMode = 'ground' | 'air' | 'held' | 'arc';
+
+export interface LandingEvent {
+  surface: PlatformSurface;
+  impactSpeed: number;
+  dropHeight: number;
+  final: boolean;
+}
+
+export interface ArcTravel {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  peakHeight: number;
+  elapsed: number;
+  duration: number;
+  targetSurfaceId: string;
+  pounce: boolean;
+}
+
+const GRAVITY = 1580; // px/s²
+
+/**
+ * 2D physics body + damped spring rig for the pet.
+ * Handles surface grounding, platform disappearance detection, parabolic jumps,
+ * gravity drops with bounce, and Q-bounce squash/tilt/hop springs.
+ */
+export class PetPhysics {
+  x = 240;
+  y = 240;
+  vx = 0;
+  vy = 0;
+  facing: -1 | 1 = -1;
+  mode: BodyMode = 'ground';
+
+  groundedSurfaceId: string | null = null;
+  lastGroundedY = 0;
+  private bouncedInAir = false;
+  private arc: ArcTravel | null = null;
+
+  // Damped spring rig for Q-bounce feel
+  readonly squash = new DampedSpring(1, 310, 12);
+  readonly tilt = new DampedSpring(0, 130, 8);
+  readonly hop = new DampedSpring(0, 420, 17);
+
+  configureBounce(stiffness: number, damping: number): void {
+    this.squash.stiffness = stiffness;
+    this.squash.damping = damping;
+  }
+
+  /** Places the pet cleanly onto a surface. */
+  perch(surface: PlatformSurface, atX = this.x): void {
+    this.x = clamp(atX, surface.left, surface.right);
+    this.y = surface.y;
+    this.vx = 0;
+    this.vy = 0;
+    this.mode = 'ground';
+    this.groundedSurfaceId = surface.id;
+    this.lastGroundedY = surface.y;
+    this.bouncedInAir = false;
+    this.arc = null;
+    this.tilt.target = 0;
+    this.squash.target = 1;
+  }
+
+  /**
+   * Checks whether our grounded surface moved, resized, or vanished (e.g. route change
+   * to a page without v-pet-platform). Returns true when footing disappeared!
+   */
+  reconcileWithLayout(layout: WorldLayout): { footingLost: boolean; surface?: PlatformSurface } {
+    if (this.mode === 'held' || this.mode === 'arc') {
+      this.x = clamp(this.x, layout.minX, layout.maxX);
+      return { footingLost: false };
+    }
+
+    if (this.mode === 'air') {
+      this.x = clamp(this.x, layout.minX, layout.maxX);
+      return { footingLost: false };
+    }
+
+    // Grounded: look up our current surface
+    const surface = layout.allSurfaces.find(s => s.id === this.groundedSurfaceId);
+    if (!surface) {
+      // The platform we were standing on disappeared!
+      this.groundedSurfaceId = null;
+      this.lastGroundedY = this.y;
+      return { footingLost: true };
+    }
+
+    // Platform is still here — keep feet locked to its Y (smoothly follows scroll/resize)
+    const oldY = this.y;
+    this.y = surface.y;
+    if (this.x < surface.left || this.x > surface.right) {
+      // If surface narrowed out from under the pet, either clamp on floor or fall off ledge
+      if (surface.isViewportFloor) {
+        this.x = clamp(this.x, surface.left, surface.right);
+      } else if (Math.abs(this.x - clamp(this.x, surface.left, surface.right)) > 26) {
+        this.groundedSurfaceId = null;
+        this.lastGroundedY = oldY;
+        return { footingLost: true };
+      } else {
+        this.x = clamp(this.x, surface.left, surface.right);
+      }
+    }
+    this.lastGroundedY = this.y;
+    return { footingLost: false, surface };
+  }
+
+  /** Starts a free-fall / ballistic throw (used after drag release or when platform vanishes). */
+  launchFreefall(vx = 0, vy = 0): void {
+    this.mode = 'air';
+    this.groundedSurfaceId = null;
+    this.lastGroundedY = this.y;
+    this.vx = vx;
+    this.vy = vy;
+    this.bouncedInAir = false;
+    this.arc = null;
+  }
+
+  get isPouncing(): boolean {
+    return this.mode === 'arc' && !!this.arc?.pounce;
+  }
+
+  /** Starts a guaranteed parabolic arc jump onto a target surface (up, down, or predatory pounce). */
+  launchArcJump(targetSurface: PlatformSurface, targetX: number, pounce = false): void {
+    const endX = clamp(targetX, targetSurface.left, targetSurface.right);
+    const dx = endX - this.x;
+    const dy = targetSurface.y - this.y;
+    const dist = Math.hypot(dx, dy);
+    const duration = pounce
+      ? clamp(0.32 + dist / 1400, 0.3, 0.52)
+      : clamp(0.38 + dist / 1200, 0.38, 0.68);
+    const peakHeight = pounce
+      ? clamp(Math.max(38, dist * 0.24), 38, 95)
+      : clamp(Math.max(46, Math.abs(dy) * 0.35 + 36), 46, 150);
+
+    if (Math.abs(dx) > 4) {
+      this.facing = dx > 0 ? 1 : -1;
+    }
+
+    this.mode = 'arc';
+    this.groundedSurfaceId = null;
+    this.lastGroundedY = this.y;
+    this.vx = 0;
+    this.vy = 0;
+    this.arc = {
+      startX: this.x,
+      startY: this.y,
+      endX,
+      endY: targetSurface.y,
+      peakHeight,
+      elapsed: 0,
+      duration,
+      targetSurfaceId: targetSurface.id,
+      pounce,
+    };
+    this.squash.value = pounce ? 1.32 : 1.26;
+    this.squash.target = 1;
+    this.squash.impulse(-0.6);
+  }
+
+  /** Moves horizontally while grounded on the current surface. Returns true if reached boundary. */
+  walkStep(speedPxPerSec: number, dt: number, surface: PlatformSurface): boolean {
+    const nextX = this.x + this.facing * speedPxPerSec * dt;
+    if (nextX <= surface.left) {
+      this.x = surface.left;
+      return true;
+    }
+    if (nextX >= surface.right) {
+      this.x = surface.right;
+      return true;
+    }
+    this.x = nextX;
+    this.y = surface.y;
+    return false;
+  }
+
+  /** Finds the highest surface beneath (atX, startY..endY). */
+  findSurfaceBelow(layout: WorldLayout, atX: number, startY: number, endY: number): PlatformSurface | undefined {
+    for (const surface of layout.allSurfaces) {
+      if (atX >= surface.left - 8 && atX <= surface.right + 8) {
+        if (surface.y >= startY - 2 && surface.y <= endY + 1) {
+          return surface;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Advances physics & springs by dt seconds. Emits a LandingEvent on surface contact. */
+  step(dt: number, layout: WorldLayout): LandingEvent | null {
+    let landing: LandingEvent | null = null;
+
+    if (this.mode === 'arc' && this.arc) {
+      this.arc.elapsed += dt;
+      const t = Math.min(1, this.arc.elapsed / this.arc.duration);
+      const easeX = t * (2 - t) * 0.25 + t * 0.75; // slight ease-out on horizontal travel
+      const baseX = this.arc.startX + (this.arc.endX - this.arc.startX) * easeX;
+      const baseY = this.arc.startY + (this.arc.endY - this.arc.startY) * t;
+      const arcOffset = Math.sin(Math.PI * t) * this.arc.peakHeight;
+      this.x = clamp(baseX, layout.minX, layout.maxX);
+      this.y = Math.max(layout.minY, baseY - arcOffset);
+      this.tilt.target = clamp((this.arc.endX - this.arc.startX) * 0.03 * (1 - 2 * t), -14, 14);
+
+      if (t >= 1) {
+        const target = layout.allSurfaces.find(s => s.id === this.arc!.targetSurfaceId) ?? layout.floor;
+        const dropHeight = Math.max(0, target.y - this.lastGroundedY);
+        this.perch(target, this.arc.endX);
+        this.applyLandingSquash(420);
+        landing = { surface: target, impactSpeed: 420, dropHeight, final: true };
+      }
+    } else if (this.mode === 'air') {
+      const prevY = this.y;
+      this.vy += GRAVITY * dt;
+      this.vx *= Math.pow(0.32, dt);
+
+      const projectedX = this.x + this.vx * dt;
+      const clampedX = clamp(projectedX, layout.minX, layout.maxX);
+      if (projectedX !== clampedX) {
+        this.vx *= -0.42;
+      }
+      this.x = clampedX;
+
+      let nextY = this.y + this.vy * dt;
+      if (nextY < layout.minY) {
+        nextY = layout.minY;
+        this.vy = Math.abs(this.vy) * 0.35;
+      }
+
+      this.tilt.target = clamp(this.vx * 0.024, -18, 18);
+
+      const hit = this.vy >= 0 ? this.findSurfaceBelow(layout, this.x, prevY, nextY) : undefined;
+      if (hit) {
+        const impact = this.vy;
+        const dropHeight = Math.max(0, hit.y - this.lastGroundedY);
+        this.y = hit.y;
+        this.applyLandingSquash(impact);
+
+        if (impact > 240 && !this.bouncedInAir) {
+          this.vy = -impact * 0.28;
+          this.vx *= 0.65;
+          this.bouncedInAir = true;
+          landing = { surface: hit, impactSpeed: impact, dropHeight, final: false };
+        } else {
+          this.perch(hit, this.x);
+          landing = { surface: hit, impactSpeed: impact, dropHeight, final: true };
+        }
+      } else if (nextY >= layout.floor.y) {
+        const impact = Math.max(120, this.vy);
+        const dropHeight = Math.max(0, layout.floor.y - this.lastGroundedY);
+        this.applyLandingSquash(impact);
+        this.perch(layout.floor, this.x);
+        landing = { surface: layout.floor, impactSpeed: impact, dropHeight, final: true };
+      } else {
+        this.y = nextY;
+      }
+    }
+
+    // Advance all three springs smoothly every frame
+    this.squash.step(dt);
+    this.tilt.step(dt);
+    this.hop.step(dt);
+
+    return landing;
+  }
+
+  /** Applies volume-preserving impact squash proportional to landing speed. */
+  applyLandingSquash(impactSpeed: number): void {
+    const strength = clamp(impactSpeed / 900, 0.16, 0.44);
+    this.squash.value = clamp(1 - strength, 0.56, 0.9);
+    this.squash.impulse(-strength * 4.5);
+    this.squash.target = 1;
+  }
+
+  /** Height above the nearest floor directly underneath (used for contact shadow scaling). */
+  getAltitude(layout: WorldLayout): number {
+    if (this.mode === 'ground') return 0;
+    const below = this.findSurfaceBelow(layout, this.x, this.y, layout.floor.y) ?? layout.floor;
+    return Math.max(0, below.y - this.y);
+  }
+}

@@ -1,0 +1,1033 @@
+import { registerBuiltins } from './builtins';
+import { PetBrain } from './core/brain';
+import { ParticleSystem } from './core/particle-system';
+import { globalPetHub, PetHub } from './core/pet-hub';
+import { PetPhysics } from './core/physics';
+import { PlatformRegistry } from './core/platform-registry';
+import { PropManager, type ActiveProp } from './core/prop-manager';
+import { SoundEngine } from './core/sound';
+import { clamp } from './core/spring';
+import { listPropDefinitions } from './props/registry';
+import {
+  compileSpeciesSprites,
+  drawPetPose,
+  prerenderGrid,
+  type CompiledSpeciesSprites,
+} from './render/pixel-composer';
+import {
+  listSkinsForSpecies,
+  resolveSkinForSpecies,
+  resolveSpeciesAndSkin,
+} from './species/registry';
+import type {
+  PetController,
+  PetOptions,
+  PetPose,
+  PetPropId,
+  PetReactionSignal,
+  PetSkinDefinition,
+  PetSnapshot,
+  PetSpeciesDefinition,
+  PropDefinition,
+  WorldLayout,
+} from './types';
+
+const localHubMap = new WeakMap<HTMLElement, PetHub>();
+
+function getHubForContainer(localStage: HTMLElement | null): PetHub {
+  if (!localStage) return globalPetHub;
+  let hub = localHubMap.get(localStage);
+  if (!hub) {
+    hub = new PetHub();
+    localHubMap.set(localStage, hub);
+  }
+  return hub;
+}
+
+function resolveContainer(container?: HTMLElement | string): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!container) return null;
+  if (typeof container === 'string') {
+    const found = document.querySelector<HTMLElement>(container);
+    return found && found !== document.body ? found : null;
+  }
+  return container === document.body ? null : container;
+}
+
+interface PetDragState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  originX: number;
+  originY: number;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  vx: number;
+  vy: number;
+  moved: boolean;
+}
+
+interface PropDragState {
+  uid: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  vx: number;
+  vy: number;
+  moved: boolean;
+}
+
+/**
+ * 创建并挂载一只像素宠物到页面上（框架无关，原生 JS / Vue / React 均可直接使用）。
+ * 多次调用 `createPet()` 即可同屏养多只宠物，它们会自动互相感知并触发双宠互动。
+ */
+export function createPet(options: PetOptions = {}): PetController {
+  registerBuiltins();
+
+  const initialResolved = resolveSpeciesAndSkin(options.species ?? 'cat', options.skin);
+  if (!initialResolved) {
+    throw new Error('[pixel-pet] 未找到指定物种，请传入有效物种 ID 或物种定义对象。');
+  }
+
+  let activeSpecies: PetSpeciesDefinition = initialResolved.species;
+  let activeSkin: PetSkinDefinition | null = initialResolved.skin;
+  let destroyed = false;
+
+  const localStage = resolveContainer(options.container);
+  const isLocalMode = !!localStage;
+  const petHub = getHubForContainer(localStage);
+  const registry = new PlatformRegistry();
+  if (localStage) {
+    if (typeof window !== 'undefined') {
+      const computedPos = window.getComputedStyle(localStage).position;
+      if (computedPos === 'static') localStage.style.position = 'relative';
+    }
+    registry.setRoot(localStage);
+  }
+  if (options.platforms || options.ignore) {
+    registry.setSelectors(options.platforms, options.ignore);
+  }
+
+  const contextMenuEnabled = options.contextMenu ?? false;
+  const watchTypingEnabled = options.watchTyping ?? true;
+  const zIndex = options.zIndex ?? 40;
+
+  const getDisplayName = (): string => activeSkin?.name ?? activeSpecies.name;
+  const getCanvasWidth = (): number => activeSpecies.grid.width * activeSpecies.pixelSize;
+  const getCanvasHeight = (): number => activeSpecies.grid.height * activeSpecies.pixelSize;
+  const getFootOffsetPx = (): number => activeSpecies.footBaseline * activeSpecies.pixelSize;
+
+  const hasDom = typeof document !== 'undefined' && typeof window !== 'undefined';
+
+  // ---------------------------------------------------------------------------
+  // Core simulation instances
+  // ---------------------------------------------------------------------------
+
+  const physics = new PetPhysics();
+  const particles = new ParticleSystem();
+  const propManager = new PropManager(options.propDrop);
+  const soundEngine = new SoundEngine(options.sound ?? false, options.volume ?? 0.32);
+
+  let compiledSprites: CompiledSpeciesSprites | null = hasDom
+    ? compileSpeciesSprites(activeSpecies, activeSkin)
+    : null;
+  physics.configureBounce(
+    activeSpecies.personality.bounce.stiffness,
+    activeSpecies.personality.bounce.damping
+  );
+  const brain = new PetBrain(activeSpecies, physics, propManager, particles, {
+    sound: soundEngine,
+    circadian: options.circadian ?? true,
+  });
+
+  const propUrlCache = new Map<string, string>();
+  const propEls = new Map<number, HTMLDivElement>();
+
+  let rafId = 0;
+  let lastFrameTime = 0;
+  let hiddenAt: number | null = null;
+  let layoutDirty = true;
+  let cachedLayout: WorldLayout | null = null;
+  let lastDrawnKey = '';
+  let reducedMotion = false;
+  let mediaQuery: MediaQueryList | null = null;
+  let resizeObserver: ResizeObserver | null = null;
+  let mutationObserver: MutationObserver | null = null;
+  let mutationSyncQueued = false;
+  let unsubscribePlatforms: (() => void) | null = null;
+  let peerHandle: { id: string; unregister: () => void } | null = null;
+
+  let petDrag: PetDragState | null = null;
+  let propDrag: PropDragState | null = null;
+  let suppressNextClick = false;
+  let menuOpen = false;
+  let menuEl: HTMLDivElement | null = null;
+
+  // ---------------------------------------------------------------------------
+  // Build stage DOM (only in browser environment)
+  // ---------------------------------------------------------------------------
+
+  let stageEl: HTMLDivElement | null = null;
+  let fxCanvas: HTMLCanvasElement | null = null;
+  let fxCtx: CanvasRenderingContext2D | null = null;
+  let petEl: HTMLButtonElement | null = null;
+  let shadowEl: HTMLDivElement | null = null;
+  let bodyEl: HTMLDivElement | null = null;
+  let spriteCanvas: HTMLCanvasElement | null = null;
+  let spriteCtx: CanvasRenderingContext2D | null = null;
+
+  function applyCanvasDimensions(): void {
+    const w = getCanvasWidth();
+    const h = getCanvasHeight();
+    if (petEl) {
+      petEl.style.width = `${w}px`;
+      petEl.style.height = `${h}px`;
+      petEl.setAttribute('aria-label', `${getDisplayName()}，可点击、撸毛、拖动，右键扔道具`);
+    }
+    if (spriteCanvas) {
+      spriteCanvas.width = w;
+      spriteCanvas.height = h;
+    }
+  }
+
+  function toStageCoords(clientX: number, clientY: number): { x: number; y: number } {
+    if (localStage && localStage.isConnected) {
+      const rect = localStage.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    }
+    return { x: clientX, y: clientY };
+  }
+
+  function getPropSpriteUrl(def: PropDefinition): string {
+    const cached = propUrlCache.get(def.id);
+    if (cached) return cached;
+    const offscreen = prerenderGrid(def.grid, def.palette);
+    const url = offscreen.toDataURL('image/png');
+    propUrlCache.set(def.id, url);
+    return url;
+  }
+
+  function getLayout(): WorldLayout {
+    if (!cachedLayout || layoutDirty) {
+      cachedLayout = registry.measure(getCanvasWidth() / 2, getCanvasHeight());
+      layoutDirty = false;
+    }
+    return cachedLayout;
+  }
+
+  function markLayoutDirty(): void {
+    layoutDirty = true;
+  }
+
+  function syncResizeObserver(): void {
+    if (!resizeObserver) return;
+    resizeObserver.disconnect();
+    if (localStage) resizeObserver.observe(localStage);
+    for (const el of registry.getObservedElements()) {
+      resizeObserver.observe(el);
+    }
+  }
+
+  function resizeFxCanvas(): void {
+    if (!fxCanvas || typeof window === 'undefined') return;
+    const layout = getLayout();
+    const w = Math.max(1, Math.round(layout.viewportWidth));
+    const h = Math.max(1, Math.round(layout.viewportHeight));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    fxCanvas.width = Math.round(w * dpr);
+    fxCanvas.height = Math.round(h * dpr);
+    fxCanvas.style.width = `${w}px`;
+    fxCanvas.style.height = `${h}px`;
+    fxCtx = fxCanvas.getContext('2d');
+    if (fxCtx) fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Context menu helpers
+  // ---------------------------------------------------------------------------
+
+  function closeMenu(): void {
+    menuOpen = false;
+    if (menuEl) {
+      menuEl.remove();
+      menuEl = null;
+    }
+  }
+
+  function openMenu(clientX: number, clientY: number): void {
+    if (!contextMenuEnabled || !stageEl) return;
+    closeMenu();
+
+    const menuW = 188;
+    const menuH = 128;
+    const x = clamp(clientX, 12, Math.max(12, window.innerWidth - menuW - 12));
+    const y = clamp(clientY - menuH - 8, 12, Math.max(12, window.innerHeight - menuH - 12));
+
+    const el = document.createElement('div');
+    el.className = 'pp-menu';
+    el.setAttribute('role', 'menu');
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+
+    const profile = document.createElement('div');
+    profile.className = 'pp-profile';
+    const title = document.createElement('strong');
+    title.textContent = getDisplayName();
+    profile.appendChild(title);
+    el.appendChild(profile);
+
+    const sep = document.createElement('div');
+    sep.className = 'pp-menu-sep';
+    el.appendChild(sep);
+
+    const grid = document.createElement('div');
+    grid.className = 'pp-menu-grid';
+    for (const p of listPropDefinitions()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pp-menu-btn';
+      btn.setAttribute('role', 'menuitem');
+      btn.textContent = `${p.kind === 'treat' ? '喂' : '扔'}${p.name}`;
+      btn.addEventListener('click', () => dropProp(p.id));
+      grid.appendChild(btn);
+    }
+    el.appendChild(grid);
+
+    stageEl.appendChild(el);
+    menuEl = el;
+    menuOpen = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering helpers
+  // ---------------------------------------------------------------------------
+
+  function drawFxOverlay(): void {
+    if (!fxCtx || !fxCanvas) return;
+    const layout = getLayout();
+    fxCtx.clearRect(0, 0, layout.viewportWidth, layout.viewportHeight);
+
+    for (const p of particles.particles) {
+      fxCtx.save();
+      fxCtx.globalAlpha = clamp(p.opacity, 0, 1);
+      fxCtx.translate(p.x, p.y);
+      if (p.rotation) fxCtx.rotate((p.rotation * Math.PI) / 180);
+      fxCtx.scale(p.flipX ? -p.scale : p.scale, p.scale);
+
+      if (p.kind === 'emote' && p.text) {
+        fxCtx.font = '700 13px ui-monospace, "PingFang SC", Menlo, sans-serif';
+        fxCtx.textAlign = 'center';
+        fxCtx.textBaseline = 'middle';
+        fxCtx.lineWidth = 3;
+        fxCtx.strokeStyle = 'rgba(255, 254, 250, 0.92)';
+        fxCtx.strokeText(p.text, 0, 0);
+        fxCtx.fillStyle = p.color;
+        fxCtx.fillText(p.text, 0, 0);
+      } else if (p.kind === 'dust') {
+        fxCtx.fillStyle = p.color;
+        fxCtx.beginPath();
+        fxCtx.arc(0, 0, p.size * 0.5, 0, Math.PI * 2);
+        fxCtx.fill();
+      } else if (p.kind === 'crumb' || p.kind === 'confetti') {
+        fxCtx.fillStyle = p.color;
+        const w = p.kind === 'confetti' ? p.size * 1.4 : p.size;
+        fxCtx.fillRect(-w * 0.5, -p.size * 0.5, w, p.size);
+      } else if (p.kind === 'slash') {
+        const u = p.size;
+        const claws: ReadonlyArray<readonly [number, number]> = [
+          [-4, -5], [-3, -4], [-2, -3], [-1, -2], [0, -1],
+          [-5, -2], [-4, -1], [-3, 0], [-2, 1], [-1, 2], [0, 3], [1, 4],
+          [-3, 3], [-2, 4], [-1, 5], [0, 6],
+        ];
+        fxCtx.fillStyle = '#4e352c';
+        for (const [gx, gy] of claws) fxCtx.fillRect(gx * u + 1, gy * u + 1, u, u);
+        fxCtx.fillStyle = p.color;
+        for (const [gx, gy] of claws) fxCtx.fillRect(gx * u, gy * u, u, u);
+        fxCtx.fillStyle = '#fffdf7';
+        const star: ReadonlyArray<readonly [number, number]> = [
+          [2, -3], [2, -2], [2, -1], [1, -2], [3, -2],
+        ];
+        for (const [gx, gy] of star) fxCtx.fillRect(gx * u, gy * u, u, u);
+      }
+      fxCtx.restore();
+    }
+  }
+
+  function createPropElement(p: ActiveProp): HTMLDivElement {
+    const el = document.createElement('div');
+    el.className = 'pp-prop';
+    el.title = `${p.def.name}（可点击或拖动逗它）`;
+
+    const img = document.createElement('img');
+    img.src = getPropSpriteUrl(p.def);
+    img.alt = p.def.name;
+    img.draggable = false;
+    el.appendChild(img);
+
+    el.addEventListener('pointerdown', e => onPropPointerDown(p.uid, e));
+    el.addEventListener('pointermove', onPropPointerMove);
+    el.addEventListener('pointerup', onPropPointerUp);
+    el.addEventListener('pointercancel', onPropPointerUp);
+
+    return el;
+  }
+
+  function syncPropView(): void {
+    if (!stageEl) return;
+    const list = propManager.props;
+    const activeUids = new Set<number>();
+
+    for (const p of list) {
+      activeUids.add(p.uid);
+      let el = propEls.get(p.uid);
+      if (!el) {
+        el = createPropElement(p);
+        propEls.set(p.uid, el);
+        if (petEl) {
+          stageEl.insertBefore(el, petEl);
+        } else {
+          stageEl.appendChild(el);
+        }
+      }
+      const draggable = !!p.def.draggable && p.phase !== 'swatted' && p.phase !== 'carried';
+      el.classList.toggle('is-draggable', draggable);
+      el.style.width = `${p.width}px`;
+      el.style.height = `${p.height}px`;
+      el.style.transform = `translate3d(${Math.round(p.x - p.width / 2)}px, ${Math.round(p.y - p.height)}px, 0) rotate(${p.rotation.toFixed(1)}deg) scale(${p.scale})`;
+    }
+
+    for (const [uid, el] of propEls) {
+      if (!activeUids.has(uid)) {
+        el.remove();
+        propEls.delete(uid);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main animation loop
+  // ---------------------------------------------------------------------------
+
+  function tick(now: number): void {
+    if (destroyed) return;
+    rafId = requestAnimationFrame(tick);
+
+    const dt = lastFrameTime ? clamp((now - lastFrameTime) / 1000, 0, 0.033) : 0.016;
+    lastFrameTime = now;
+
+    if (document.hidden) return;
+
+    const layout = getLayout();
+
+    const { footingLost } = physics.reconcileWithLayout(layout);
+    if (footingLost) brain.onFootingLost(now);
+
+    const canAutoDrop = !reducedMotion && !petDrag && !propDrag;
+    propManager.step(dt, now, layout, canAutoDrop, {
+      onLand(prop, surface, impact) {
+        if (impact > 180) {
+          particles.emitDust(prop.x, surface.y, clamp(impact / 600, 0.4, 1.2));
+        }
+        options.onPropLand?.(prop.def.id);
+      },
+      onRemoved(prop, reason) {
+        options.onPropRemoved?.(prop.def.id, reason);
+      },
+    });
+
+    if (!reducedMotion) {
+      brain.step(dt, now, layout);
+      const landing = physics.step(dt, layout);
+      if (landing) brain.onLand(landing, now, layout);
+
+      if (peerHandle && petHub.peerCount > 1 && !brain.isBusyForSocial) {
+        const encounter = petHub.checkEncounter(
+          peerHandle.id,
+          now,
+          activeSpecies.temperament.aloofness
+        );
+        if (encounter) {
+          brain.onPeerEncounter(encounter.peer, encounter.kind, now);
+        }
+      }
+    } else if (physics.mode !== 'ground') {
+      physics.perch(layout.platforms[layout.platforms.length - 1] ?? layout.floor, physics.x);
+    }
+
+    particles.step(dt);
+    drawFxOverlay();
+    syncPropView();
+
+    const { pose, breath, shakeX } = brain.resolveVisual(now);
+    const scaleY = reducedMotion ? 1 : clamp(physics.squash.value + breath, 0.52, 1.48);
+    const scaleX = reducedMotion ? 1 : 1 / Math.sqrt(Math.max(0.45, scaleY));
+    const flipX = physics.facing > 0 ? -1 : 1;
+    const tiltDeg = reducedMotion ? 0 : physics.tilt.value;
+    const hopY = reducedMotion ? 0 : Math.min(0, physics.hop.value * 0.08);
+
+    if (petEl) {
+      const px = Math.round(physics.x - getCanvasWidth() / 2);
+      const py = Math.round(physics.y - getFootOffsetPx());
+      petEl.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+      petEl.dataset.activity = brain.activity;
+      petEl.dataset.pose = pose;
+    }
+
+    if (bodyEl) {
+      bodyEl.style.transform = `translate3d(${shakeX.toFixed(1)}px, ${hopY.toFixed(1)}px, 0) rotate(${tiltDeg.toFixed(2)}deg) scale(${(scaleX * flipX).toFixed(3)}, ${scaleY.toFixed(3)})`;
+    }
+
+    if (shadowEl) {
+      const alt = physics.getAltitude(layout);
+      const ratio = clamp(alt / 180, 0, 1);
+      const shadowScale = (1 - ratio * 0.65) * clamp(scaleX, 0.75, 1.35);
+      shadowEl.style.transform = `translate3d(-50%, ${Math.round(alt)}px, 0) scale(${shadowScale.toFixed(3)}, 1)`;
+      shadowEl.style.opacity = String(
+        clamp((1 - ratio * 0.75) * (physics.mode === 'held' ? 0.45 : 0.85), 0.1, 0.9)
+      );
+    }
+
+    const gazeQuantized = Math.round(brain.gaze * 2);
+    const drawKey = `${activeSpecies.id}:${activeSkin?.id ?? ''}:${pose}:${gazeQuantized}`;
+    if (drawKey !== lastDrawnKey && spriteCtx && compiledSprites) {
+      lastDrawnKey = drawKey;
+      drawPetPose(spriteCtx, compiledSprites, pose, brain.gaze);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pointer & keyboard handlers
+  // ---------------------------------------------------------------------------
+
+  function onPetPointerDown(event: PointerEvent): void {
+    if (event.button !== 0 || !petEl) return;
+    closeMenu();
+    petEl.setPointerCapture(event.pointerId);
+    suppressNextClick = false;
+    petDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: physics.x,
+      originY: physics.y,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      lastTime: performance.now(),
+      vx: 0,
+      vy: 0,
+      moved: false,
+    };
+  }
+
+  function onPetPointerMove(event: PointerEvent): void {
+    const now = performance.now();
+
+    if (!petDrag) {
+      if (event.pointerType === 'mouse') {
+        const pt = toStageCoords(event.clientX, event.clientY);
+        brain.onHoverMove(pt.x, now, getLayout());
+      }
+      return;
+    }
+
+    if (petDrag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - petDrag.startX;
+    const dy = event.clientY - petDrag.startY;
+    if (!petDrag.moved && Math.hypot(dx, dy) < 5) return;
+
+    if (!petDrag.moved) {
+      petDrag.moved = true;
+      brain.onDragStart(now);
+    }
+
+    const dtSec = Math.max(0.012, (now - petDrag.lastTime) / 1000);
+    petDrag.vx = petDrag.vx * 0.4 + ((event.clientX - petDrag.lastX) / dtSec) * 0.6;
+    petDrag.vy = petDrag.vy * 0.4 + ((event.clientY - petDrag.lastY) / dtSec) * 0.6;
+    petDrag.lastX = event.clientX;
+    petDrag.lastY = event.clientY;
+    petDrag.lastTime = now;
+
+    const layout = getLayout();
+    physics.x = clamp(petDrag.originX + dx, layout.minX, layout.maxX);
+    physics.y = clamp(petDrag.originY + dy, layout.minY, layout.floor.y);
+    brain.onDragMove(petDrag.vx);
+  }
+
+  function onPetPointerUp(event: PointerEvent): void {
+    if (!petDrag || petDrag.pointerId !== event.pointerId) return;
+    const released = petDrag;
+    petDrag = null;
+    const now = performance.now();
+    const cancelled = event.type !== 'pointerup';
+    suppressNextClick = released.moved || cancelled;
+    if (!released.moved) return;
+
+    const fresh = !cancelled && now - released.lastTime < 90;
+    brain.onDragEnd(fresh ? released.vx * 0.65 : 0, fresh ? released.vy * 0.65 : 0, now);
+  }
+
+  function onPetPointerEnter(event: PointerEvent): void {
+    if (event.pointerType !== 'mouse' || petDrag) return;
+    brain.onHoverEnter(performance.now());
+  }
+
+  function onPetPointerLeave(): void {
+    brain.onHoverLeave();
+  }
+
+  function onPetClick(event: MouseEvent): void {
+    if (suppressNextClick && event.detail !== 0) {
+      suppressNextClick = false;
+      return;
+    }
+    suppressNextClick = false;
+    closeMenu();
+    brain.onTap(performance.now(), getLayout());
+  }
+
+  function onPetContextMenu(event: MouseEvent): void {
+    if (!contextMenuEnabled) return;
+    event.preventDefault();
+    openMenu(event.clientX, event.clientY);
+  }
+
+  function onPetKeyDown(event: KeyboardEvent): void {
+    if (petDrag) return;
+    const layout = getLayout();
+    const now = performance.now();
+
+    if (event.key === 'Home') {
+      event.preventDefault();
+      home();
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      const current = layout.allSurfaces.find(s => s.id === physics.groundedSurfaceId) ?? layout.floor;
+      const dir: -1 | 1 = event.key === 'ArrowLeft' ? -1 : 1;
+      physics.facing = dir;
+      physics.perch(current, physics.x + dir * 24);
+      physics.squash.impulse(0.9);
+    } else if (event.key === 'ArrowUp' || event.key === ' ') {
+      event.preventDefault();
+      brain.commandJump(layout, now);
+    } else if (event.key === 'Escape') {
+      closeMenu();
+    }
+  }
+
+  function onPropPointerDown(uid: number, event: PointerEvent): void {
+    if (event.button !== 0) return;
+    const prop = propManager.props.find(p => p.uid === uid);
+    if (!prop || prop.phase === 'swatted' || prop.phase === 'consumed' || prop.phase === 'carried') return;
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture(event.pointerId);
+
+    propDrag = {
+      uid,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      lastTime: performance.now(),
+      vx: 0,
+      vy: 0,
+      moved: false,
+    };
+  }
+
+  function onPropPointerMove(event: PointerEvent): void {
+    if (!propDrag || propDrag.pointerId !== event.pointerId) return;
+    const prop = propManager.props.find(p => p.uid === propDrag!.uid);
+    if (!prop) {
+      propDrag = null;
+      return;
+    }
+    const dx = event.clientX - propDrag.startX;
+    const dy = event.clientY - propDrag.startY;
+    if (!propDrag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!prop.def.draggable) return;
+
+    const now = performance.now();
+    const dtSec = Math.max(0.012, (now - propDrag.lastTime) / 1000);
+    propDrag.moved = true;
+    propDrag.vx = propDrag.vx * 0.4 + ((event.clientX - propDrag.lastX) / dtSec) * 0.6;
+    propDrag.vy = propDrag.vy * 0.4 + ((event.clientY - propDrag.lastY) / dtSec) * 0.6;
+    propDrag.lastX = event.clientX;
+    propDrag.lastY = event.clientY;
+    propDrag.lastTime = now;
+
+    const layout = getLayout();
+    const pt = toStageCoords(event.clientX, event.clientY);
+    prop.phase = 'dragged';
+    prop.surfaceId = null;
+    prop.x = clamp(pt.x, 16, layout.viewportWidth - 16);
+    prop.y = clamp(pt.y + prop.height * 0.4, 24, layout.viewportHeight);
+    prop.rotation = clamp(-propDrag.vx * 0.04, -35, 35);
+  }
+
+  function onPropPointerUp(event: PointerEvent): void {
+    if (!propDrag || propDrag.pointerId !== event.pointerId) return;
+    const drag = propDrag;
+    propDrag = null;
+    const prop = propManager.props.find(p => p.uid === drag.uid);
+    if (!prop) return;
+
+    if (!drag.moved) {
+      const pt = toStageCoords(event.clientX, event.clientY);
+      propManager.poke(prop, pt.x);
+      return;
+    }
+    const fresh = performance.now() - drag.lastTime < 90;
+    prop.phase = 'falling';
+    prop.vx = fresh ? clamp(drag.vx * 0.55, -620, 620) : 0;
+    prop.vy = fresh ? clamp(drag.vy * 0.55, -620, 620) : 0;
+    prop.angularVelocity = clamp(prop.vx * 0.7, -360, 360);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Global document event listeners
+  // ---------------------------------------------------------------------------
+
+  function onWindowPointerMove(event: PointerEvent): void {
+    if (event.pointerType !== 'mouse') return;
+    const pt = toStageCoords(event.clientX, event.clientY);
+    brain.onPointerTrack(pt.x, pt.y, performance.now());
+  }
+
+  function onWindowPointerDown(event: PointerEvent): void {
+    if (!menuOpen) return;
+    if (menuEl && menuEl.contains(event.target as Node)) return;
+    closeMenu();
+  }
+
+  function onDocumentInput(event: Event): void {
+    if (!watchTypingEnabled) return;
+    const target = event.target as HTMLElement | null;
+    if (!target || !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+    const rect = target.getBoundingClientRect();
+    const pt = toStageCoords(rect.left + rect.width / 2, rect.top);
+    brain.react('typing', pt.x, performance.now());
+  }
+
+  function onWindowResize(): void {
+    markLayoutDirty();
+    resizeFxCanvas();
+  }
+
+  function onWindowScroll(): void {
+    markLayoutDirty();
+  }
+
+  function onVisibilityChange(): void {
+    const now = performance.now();
+    if (document.hidden) {
+      hiddenAt = now;
+      lastFrameTime = 0;
+    } else {
+      lastFrameTime = 0;
+      markLayoutDirty();
+      if (hiddenAt !== null) {
+        const awayMs = now - hiddenAt;
+        hiddenAt = null;
+        brain.onReturnFromBackground(awayMs, now);
+      }
+    }
+  }
+
+  function onReducedMotionChange(): void {
+    reducedMotion = !!mediaQuery?.matches;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public Controller API
+  // ---------------------------------------------------------------------------
+
+  function walk(): void {
+    closeMenu();
+    brain.commandWalk(getLayout(), performance.now());
+  }
+
+  function jump(): void {
+    closeMenu();
+    brain.commandJump(getLayout(), performance.now());
+  }
+
+  function home(): void {
+    closeMenu();
+    const layout = getLayout();
+    const target = layout.platforms[layout.platforms.length - 1] ?? layout.floor;
+    physics.facing = -1;
+    physics.perch(target, target.right - 24);
+    physics.squash.impulse(1.8);
+  }
+
+  function sleep(): void {
+    closeMenu();
+    brain.commandSleep(performance.now());
+  }
+
+  function triggerBehavior(behaviorId: string): boolean {
+    closeMenu();
+    return brain.triggerBehavior(behaviorId, getLayout(), performance.now());
+  }
+
+  function dropProp(propId?: PetPropId, x?: number): void {
+    closeMenu();
+    propManager.spawn(getLayout(), propId, x);
+  }
+
+  function setSpecies(speciesInput: string | PetSpeciesDefinition, skinId?: string): void {
+    const resolved = resolveSpeciesAndSkin(speciesInput, skinId);
+    if (!resolved) return;
+    closeMenu();
+    activeSpecies = resolved.species;
+    activeSkin = resolved.skin;
+    compiledSprites = hasDom ? compileSpeciesSprites(resolved.species, resolved.skin) : null;
+    applyCanvasDimensions();
+    lastDrawnKey = '';
+    brain.setSpecies(resolved.species);
+    options.onSpeciesChange?.(resolved.species.id);
+    if (resolved.skin) options.onSkinChange?.(resolved.skin.id);
+  }
+
+  function setSkin(skinId: string): boolean {
+    const found = resolveSkinForSpecies(activeSpecies, skinId);
+    if (!found) return false;
+    activeSkin = found;
+    compiledSprites = hasDom ? compileSpeciesSprites(activeSpecies, found) : null;
+    applyCanvasDimensions();
+    lastDrawnKey = '';
+    physics.squash.impulse(1.6);
+    options.onSkinChange?.(found.id);
+    return true;
+  }
+
+  function listSkins(): string[] {
+    return listSkinsForSpecies(activeSpecies).map(s => s.id);
+  }
+
+  function setSound(enabled: boolean, volume?: number): void {
+    soundEngine.configure(enabled, volume);
+  }
+
+  function react(signal: PetReactionSignal, targetX?: number): void {
+    brain.react(signal, targetX, performance.now());
+  }
+
+  function addPlatform(target: HTMLElement | string, label?: string): void {
+    registry.addPlatform(target, label);
+  }
+
+  function removePlatform(target: HTMLElement | string): void {
+    registry.removePlatform(target);
+  }
+
+  function setPlatforms(selectors?: string | readonly string[], ignoreSelector?: string): void {
+    registry.setSelectors(selectors, ignoreSelector);
+  }
+
+  function getState(): PetSnapshot {
+    const layout = getLayout();
+    const surface = layout.allSurfaces.find(s => s.id === physics.groundedSurfaceId);
+    const { pose } = brain.resolveVisual(performance.now());
+    return {
+      speciesId: activeSpecies.id,
+      speciesName: activeSpecies.name,
+      skinId: activeSkin?.id ?? null,
+      skinName: getDisplayName(),
+      activity: brain.activity,
+      pose,
+      x: physics.x,
+      y: physics.y,
+      facing: physics.facing,
+      surfaceLabel: surface?.label ?? '空中',
+      mood: { ...brain.mood },
+      activeProps: propManager.props.length,
+      soundEnabled: soundEngine.enabled,
+    };
+  }
+
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    if (hasDom) {
+      cancelAnimationFrame(rafId);
+      closeMenu();
+      for (const el of propEls.values()) el.remove();
+      propEls.clear();
+      stageEl?.remove();
+      stageEl = null;
+      mediaQuery?.removeEventListener('change', onReducedMotionChange);
+      window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('scroll', onWindowScroll, true);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerdown', onWindowPointerDown);
+      document.removeEventListener('input', onDocumentInput);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    peerHandle?.unregister();
+    resizeObserver?.disconnect();
+    mutationObserver?.disconnect();
+    unsubscribePlatforms?.();
+    soundEngine.destroy();
+    particles.clear();
+    propManager.clear();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Mount to DOM & start loop
+  // ---------------------------------------------------------------------------
+
+  if (hasDom) {
+    stageEl = document.createElement('div');
+    stageEl.className = isLocalMode ? 'pp-stage is-local' : 'pp-stage';
+    stageEl.style.zIndex = String(zIndex);
+
+    fxCanvas = document.createElement('canvas');
+    fxCanvas.className = 'pp-fx-canvas';
+    fxCanvas.setAttribute('aria-hidden', 'true');
+    stageEl.appendChild(fxCanvas);
+
+    petEl = document.createElement('button');
+    petEl.type = 'button';
+    petEl.className = 'pp-pet';
+
+    shadowEl = document.createElement('div');
+    shadowEl.className = 'pp-shadow';
+    shadowEl.setAttribute('aria-hidden', 'true');
+    petEl.appendChild(shadowEl);
+
+    bodyEl = document.createElement('div');
+    bodyEl.className = 'pp-body';
+    spriteCanvas = document.createElement('canvas');
+    spriteCanvas.setAttribute('aria-hidden', 'true');
+    bodyEl.appendChild(spriteCanvas);
+    petEl.appendChild(bodyEl);
+
+    stageEl.appendChild(petEl);
+    (localStage ?? document.body).appendChild(stageEl);
+
+    applyCanvasDimensions();
+    spriteCtx = spriteCanvas.getContext('2d');
+    resizeFxCanvas();
+
+    petEl.addEventListener('pointerdown', onPetPointerDown);
+    petEl.addEventListener('pointermove', onPetPointerMove);
+    petEl.addEventListener('pointerup', onPetPointerUp);
+    petEl.addEventListener('pointercancel', onPetPointerUp);
+    petEl.addEventListener('lostpointercapture', onPetPointerUp);
+    petEl.addEventListener('pointerenter', onPetPointerEnter);
+    petEl.addEventListener('pointerleave', onPetPointerLeave);
+    petEl.addEventListener('click', onPetClick);
+    petEl.addEventListener('contextmenu', onPetContextMenu);
+    petEl.addEventListener('keydown', onPetKeyDown);
+
+    mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotion = mediaQuery.matches;
+    mediaQuery.addEventListener('change', onReducedMotionChange);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        markLayoutDirty();
+        if (isLocalMode) resizeFxCanvas();
+      });
+    }
+
+    if (typeof MutationObserver !== 'undefined') {
+      const observeRoot = localStage ?? document.body;
+      mutationObserver = new MutationObserver(mutations => {
+        let relevant = false;
+        for (const m of mutations) {
+          const target = m.target as Node | null;
+          if (stageEl && target && stageEl.contains(target)) continue;
+          if (
+            target instanceof HTMLElement &&
+            (target.classList.contains('pp-stage') || target.closest('.pp-stage'))
+          ) {
+            continue;
+          }
+          relevant = true;
+          break;
+        }
+        if (!relevant || mutationSyncQueued) return;
+        mutationSyncQueued = true;
+        queueMicrotask(() => {
+          mutationSyncQueued = false;
+          if (destroyed) return;
+          markLayoutDirty();
+          syncResizeObserver();
+        });
+      });
+      mutationObserver.observe(observeRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-pet-platform', 'data-pet-ignore', 'class', 'style'],
+      });
+    }
+
+    unsubscribePlatforms = registry.subscribe(() => {
+      markLayoutDirty();
+      syncResizeObserver();
+    });
+    syncResizeObserver();
+
+    window.addEventListener('resize', onWindowResize, { passive: true });
+    window.addEventListener('scroll', onWindowScroll, { passive: true, capture: true });
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+    window.addEventListener('pointerdown', onWindowPointerDown, { passive: true });
+    document.addEventListener('input', onDocumentInput, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
+  // Initial perch (auto-offset when multiple pets share the same stage)
+  const layout = getLayout();
+  const initialSurface = layout.platforms[layout.platforms.length - 1] ?? layout.floor;
+  const autoX = clamp(
+    initialSurface.right - 28 - petHub.peerCount * 110,
+    initialSurface.left,
+    initialSurface.right
+  );
+  physics.facing = -1;
+  physics.perch(initialSurface, options.initialX ?? autoX);
+
+  peerHandle = petHub.register(
+    () => ({
+      id: peerHandle?.id ?? '',
+      speciesId: activeSpecies.id,
+      x: physics.x,
+      y: physics.y,
+      surfaceId: physics.groundedSurfaceId,
+      busy: brain.isBusyForSocial,
+    }),
+    (other, kind, now) => {
+      brain.onPeerEncounter(other, kind, now);
+    }
+  );
+
+  if (hasDom) {
+    rafId = requestAnimationFrame(tick);
+  }
+
+  return {
+    walk,
+    jump,
+    home,
+    sleep,
+    triggerBehavior,
+    dropProp,
+    setSpecies,
+    setSkin,
+    listSkins,
+    setSound,
+    react,
+    addPlatform,
+    removePlatform,
+    setPlatforms,
+    getState,
+    destroy,
+  };
+}

@@ -1,0 +1,362 @@
+import { getPropDefinition } from '../props/registry';
+import type { PlatformSurface, PropDefinition, PropDropConfig, WorldLayout } from '../types';
+import { clamp, pickRandom, randomRange } from './spring';
+
+export type PropPhase = 'falling' | 'grounded' | 'dragged' | 'carried' | 'swatted' | 'consumed';
+
+export interface ActiveProp {
+  uid: number;
+  def: PropDefinition;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  width: number;
+  height: number;
+  rotation: number;
+  angularVelocity: number;
+  phase: PropPhase;
+  surfaceId: string | null;
+  /** Playful bats already performed by the pet on this toy. */
+  bats: number;
+  /** Remaining bites for treats. */
+  bitesLeft: number;
+  /** Scale factor (shrinks bite by bite when eaten). */
+  scale: number;
+  /** Spawn timestamp (ms). */
+  createdAt: number;
+  /** Subtle bounce flag for initial landing dust. */
+  hasLandedOnce: boolean;
+}
+
+export interface PropEvents {
+  onLand?: (prop: ActiveProp, surface: PlatformSurface, impact: number) => void;
+  onRemoved?: (prop: ActiveProp, reason: 'swatted' | 'eaten') => void;
+}
+
+const DEFAULT_POOL = ['wand', 'yarn', 'paper', 'fish'];
+let nextPropUid = 1;
+
+/**
+ * Manages timed prop drops, shared platform landing physics, user dragging/teasing,
+ * and single-use physical exits (paw-swatted off-screen or eaten with crumbs).
+ */
+export class PropManager {
+  props: ActiveProp[] = [];
+  private nextDropAt = 0;
+  private config: Required<PropDropConfig> = {
+    enabled: true,
+    interval: [24000, 44000],
+    pool: DEFAULT_POOL,
+    maxActive: 1,
+    maxTotal: 12,
+  };
+
+  constructor(config?: PropDropConfig) {
+    this.configure(config);
+  }
+
+  configure(config?: PropDropConfig): void {
+    this.config = {
+      enabled: config?.enabled ?? true,
+      interval: config?.interval ?? [24000, 44000],
+      pool: config?.pool?.length ? config.pool : DEFAULT_POOL,
+      maxActive: config?.maxActive ?? 1,
+      maxTotal: config?.maxTotal ?? 12,
+    };
+    this.scheduleNext(performance.now(), true);
+  }
+
+  /** Schedules the next automatic prop drop. First drop arrives a bit sooner so it feels alive. */
+  scheduleNext(now: number, initial = false): void {
+    const [minMs, maxMs] = this.config.interval;
+    const delay = initial ? randomRange(Math.min(11000, minMs), Math.min(18000, maxMs)) : randomRange(minMs, maxMs);
+    this.nextDropAt = now + delay;
+  }
+
+  /** Spawns a prop above the viewport so it falls onto the same platforms the pet uses. */
+  spawn(layout: WorldLayout, propId?: string, explicitX?: number): ActiveProp | null {
+    const chosenId = propId ?? pickRandom(this.config.pool);
+    const def = getPropDefinition(chosenId);
+    if (!def) return null;
+
+    // Limit simultaneous interactive (non-exiting) props
+    const activeCount = this.props.filter(p => p.phase !== 'swatted' && p.phase !== 'consumed').length;
+    if (activeCount >= Math.max(this.config.maxActive, this.config.maxTotal)) {
+      return null;
+    }
+
+    const width = (def.grid[0]?.length ?? 10) * def.pixelSize;
+    const height = def.grid.length * def.pixelSize;
+
+    // Choose a drop X aligned over an elevated platform when available, otherwise viewport floor
+    let dropX = explicitX;
+    if (dropX == null) {
+      const targetSurface = layout.platforms.length > 0
+        ? pickRandom(layout.platforms)
+        : layout.floor;
+      const pad = Math.min(48, (targetSurface.right - targetSurface.left) * 0.2);
+      dropX = randomRange(targetSurface.left + pad, Math.max(targetSurface.left + pad, targetSurface.right - pad));
+    }
+
+    const prop: ActiveProp = {
+      uid: nextPropUid++,
+      def,
+      x: clamp(dropX, layout.minX, layout.maxX),
+      y: -height - 8,
+      vx: randomRange(-28, 28),
+      vy: 40,
+      width,
+      height,
+      rotation: randomRange(-25, 25),
+      angularVelocity: randomRange(-110, 110),
+      phase: 'falling',
+      surfaceId: null,
+      bats: 0,
+      bitesLeft: def.kind === 'treat' ? 3 : 0,
+      scale: 1,
+      createdAt: performance.now(),
+      hasLandedOnce: false,
+    };
+
+    this.props.push(prop);
+    return prop;
+  }
+
+  /** Playful cat tap: rolls/hops the prop along the platform without flying off-screen yet. */
+  bat(prop: ActiveProp, direction: -1 | 1): void {
+    if (prop.phase === 'swatted' || prop.phase === 'consumed') return;
+    prop.phase = 'falling';
+    prop.surfaceId = null;
+    prop.bats += 1;
+    prop.vx = direction * randomRange(165, 245);
+    prop.vy = -randomRange(160, 230);
+    prop.angularVelocity = direction * randomRange(260, 420) * prop.def.physics.spinFactor;
+  }
+
+  /**
+   * Signature cat paw attack! Launches the prop spinning out of the viewport
+   * so it physically leaves the screen instead of magically disappearing.
+   */
+  swatOffScreen(prop: ActiveProp, direction: -1 | 1, viewportWidth = 1280): void {
+    if (prop.phase === 'swatted' || prop.phase === 'consumed') return;
+    prop.phase = 'swatted';
+    prop.surfaceId = null;
+    const distToEdge = direction > 0 ? viewportWidth - prop.x : prop.x;
+    const launchVx = clamp(distToEdge * 1.15 + 220, 720, 1180);
+    prop.vx = direction * launchVx;
+    prop.vy = -randomRange(380, 490);
+    prop.angularVelocity = direction * randomRange(720, 1080) * prop.def.physics.spinFactor;
+  }
+
+  /** Takes one bite out of a treat. Returns true once completely eaten. */
+  takeBite(prop: ActiveProp): boolean {
+    if (prop.def.kind !== 'treat' || prop.phase === 'consumed') return true;
+    prop.bitesLeft = Math.max(0, prop.bitesLeft - 1);
+    prop.scale = prop.bitesLeft === 2 ? 0.78 : prop.bitesLeft === 1 ? 0.54 : 0;
+    if (prop.bitesLeft <= 0) {
+      prop.phase = 'consumed';
+      return true;
+    }
+    return false;
+  }
+
+  /** User pokes a prop directly to bounce it and attract the pet. */
+  poke(prop: ActiveProp, awayFromX?: number): void {
+    if (prop.phase === 'swatted' || prop.phase === 'consumed') return;
+    const dir = awayFromX != null && Math.abs(prop.x - awayFromX) > 2
+      ? (prop.x >= awayFromX ? 1 : -1)
+      : (Math.random() < 0.5 ? -1 : 1);
+    prop.phase = 'falling';
+    prop.surfaceId = null;
+    prop.vx = dir * randomRange(110, 180);
+    prop.vy = -randomRange(200, 270);
+    prop.angularVelocity = dir * 320;
+  }
+
+  /** Marks a prop as carried in the pet's mouth (used by fetch-loving pets like dogs!). */
+  carry(prop: ActiveProp): void {
+    if (prop.phase === 'swatted' || prop.phase === 'consumed') return;
+    prop.phase = 'carried';
+    prop.surfaceId = null;
+    prop.vx = 0;
+    prop.vy = 0;
+    prop.angularVelocity = 0;
+  }
+
+  /** Releases a carried prop gently in front of the user. */
+  releaseCarried(prop: ActiveProp, vx: number, vy: number): void {
+    if (prop.phase !== 'carried') return;
+    prop.phase = 'falling';
+    prop.surfaceId = null;
+    prop.vx = vx;
+    prop.vy = vy;
+    prop.angularVelocity = vx * 1.4;
+  }
+
+  /** Returns the nearest interactive prop the pet can chase or play with. */
+  getPrimaryTarget(): ActiveProp | null {
+    // Prioritize a prop being waved/dragged by the user!
+    const dragged = this.props.find(p => p.phase === 'dragged');
+    if (dragged) return dragged;
+    const carried = this.props.find(p => p.phase === 'carried');
+    if (carried) return carried;
+    return this.props.find(p => p.phase === 'grounded' || p.phase === 'falling') ?? null;
+  }
+
+  /** Detects if a fast-falling prop just bonked the pet on the head! */
+  findHeadBonk(petX: number, petY: number): ActiveProp | null {
+    for (const prop of this.props) {
+      if (prop.phase !== 'falling' || prop.vy < 180) continue;
+      const dx = Math.abs(prop.x - petX);
+      const dy = prop.y - (petY - 46);
+      if (dx < 34 && dy > -18 && dy < 22) {
+        return prop;
+      }
+    }
+    return null;
+  }
+
+  /** Advances scheduled drops and prop physics each animation frame. */
+  step(dt: number, now: number, layout: WorldLayout, canAutoDrop: boolean, events?: PropEvents): void {
+    // Timed automatic prop drops
+    if (this.config.enabled && canAutoDrop) {
+      const liveProps = this.props.filter(p => p.phase !== 'swatted' && p.phase !== 'consumed');
+      if (liveProps.length < this.config.maxActive && now >= this.nextDropAt) {
+        this.spawn(layout);
+        this.scheduleNext(now, false);
+      }
+    }
+
+    for (let i = this.props.length - 1; i >= 0; i--) {
+      const prop = this.props[i];
+
+      if (prop.phase === 'consumed') {
+        this.props.splice(i, 1);
+        events?.onRemoved?.(prop, 'eaten');
+        continue;
+      }
+
+      if (prop.phase === 'dragged' || prop.phase === 'carried') {
+        if (prop.phase === 'dragged') prop.rotation *= Math.pow(0.08, dt);
+        continue;
+      }
+
+      if (prop.phase === 'swatted') {
+        // Flies cleanly off-screen ignoring platform collisions
+        prop.vy += prop.def.physics.gravity * 0.92 * dt;
+        prop.x += prop.vx * dt;
+        prop.y += prop.vy * dt;
+        prop.rotation += prop.angularVelocity * dt;
+
+        const offX = prop.x < -120 || prop.x > layout.viewportWidth + 120;
+        const offY = prop.y > layout.viewportHeight + 140;
+        if (offX || offY) {
+          this.props.splice(i, 1);
+          events?.onRemoved?.(prop, 'swatted');
+        }
+        continue;
+      }
+
+      // Reconcile grounded prop with moving/disappearing platforms
+      if (prop.phase === 'grounded') {
+        const surface = layout.allSurfaces.find(s => s.id === prop.surfaceId);
+        if (!surface || prop.x < surface.left - 16 || prop.x > surface.right + 16) {
+          prop.phase = 'falling';
+          prop.surfaceId = null;
+        } else {
+          prop.y = surface.y;
+          prop.vx *= Math.exp(-prop.def.physics.friction * dt);
+          if (Math.abs(prop.vx) > 4) {
+            prop.x += prop.vx * dt;
+            prop.rotation += (prop.vx * 0.45 * prop.def.physics.spinFactor) * dt;
+            // If batted off an elevated platform edge, fall off naturally!
+            if (!surface.isViewportFloor && (prop.x < surface.left - 14 || prop.x > surface.right + 14)) {
+              prop.phase = 'falling';
+              prop.surfaceId = null;
+            } else if (surface.isViewportFloor) {
+              if (prop.x < layout.minX || prop.x > layout.maxX) {
+                prop.x = clamp(prop.x, layout.minX, layout.maxX);
+                prop.vx *= -0.5;
+              }
+            }
+          } else {
+            prop.vx = 0;
+          }
+          continue;
+        }
+      }
+
+      // Falling / bouncing physics
+      const prevY = prop.y;
+      prop.vy += prop.def.physics.gravity * dt;
+      prop.x += prop.vx * dt;
+      prop.y += prop.vy * dt;
+      prop.rotation += prop.angularVelocity * dt;
+
+      // Soft viewport edge bounce while still in play
+      if (prop.x < 24) {
+        prop.x = 24;
+        prop.vx = Math.abs(prop.vx) * 0.55;
+      } else if (prop.x > layout.viewportWidth - 24) {
+        prop.x = layout.viewportWidth - 24;
+        prop.vx = -Math.abs(prop.vx) * 0.55;
+      }
+
+      // Check platform contact on descent
+      if (prop.vy > 0) {
+        const hit = this.findSurfaceForProp(layout, prop.x, prevY, prop.y);
+        if (hit) {
+          const impact = prop.vy;
+          prop.y = hit.y;
+          if (!prop.hasLandedOnce) {
+            prop.hasLandedOnce = true;
+            events?.onLand?.(prop, hit, impact);
+          }
+
+          if (impact > 165) {
+            prop.vy = -impact * prop.def.physics.bounciness;
+            prop.vx *= 0.8;
+            prop.angularVelocity *= 0.65;
+          } else {
+            prop.vy = 0;
+            prop.angularVelocity = 0;
+            prop.phase = 'grounded';
+            prop.surfaceId = hit.id;
+          }
+        } else if (prop.y >= layout.floor.y) {
+          const impact = prop.vy;
+          prop.y = layout.floor.y;
+          if (!prop.hasLandedOnce) {
+            prop.hasLandedOnce = true;
+            events?.onLand?.(prop, layout.floor, impact);
+          }
+          prop.vy = 0;
+          prop.angularVelocity = 0;
+          prop.phase = 'grounded';
+          prop.surfaceId = layout.floor.id;
+        }
+      }
+    }
+  }
+
+  private findSurfaceForProp(
+    layout: WorldLayout,
+    atX: number,
+    startY: number,
+    endY: number
+  ): PlatformSurface | undefined {
+    for (const surface of layout.allSurfaces) {
+      if (atX >= surface.left - 12 && atX <= surface.right + 12) {
+        if (surface.y >= startY - 2 && surface.y <= endY + 1) {
+          return surface;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  clear(): void {
+    this.props.length = 0;
+  }
+}
