@@ -42,9 +42,14 @@ export type ExtendedPetPose =
   | 'groom2'
   | 'groom3'
   | 'sitSway'
+  | 'sitSway2'
+  | 'sitSway3'
   | 'loafSway'
+  | 'loafSway2'
+  | 'loafSway3'
   | 'scratch1'
   | 'scratch2'
+  | 'scratch3'
   | 'knead1'
   | 'knead2'
   | 'knead3'
@@ -58,6 +63,8 @@ export type ExtendedPetPose =
   | 'yawn2'
   | 'sunbathe1'
   | 'sunbathe2'
+  | 'sunbathe3'
+  | 'sunbathe4'
   | 'boxPeek';
 
 export type PetPose = CorePetPose | ExtendedPetPose;

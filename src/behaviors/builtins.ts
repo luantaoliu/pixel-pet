@@ -601,8 +601,9 @@ export const scratchEarBehavior = defineBehavior({
     const p = clamp(elapsed / Math.max(1, duration), 0, 1);
     if (p < 0.12) return { pose: 'sit' };
     if (p > 0.88) return { pose: 'happy', breath: Math.sin(ctx.now / 420) * 0.02 };
+    const seq: readonly PetPose[] = ['scratch1', 'scratch3', 'scratch2', 'scratch3'];
     return {
-      pose: Math.floor(ctx.now / (125 / ctx.speed)) % 2 === 0 ? 'scratch1' : 'scratch2',
+      pose: seq[Math.floor(ctx.now / (115 / ctx.speed)) % seq.length],
       shakeX: Math.sin(ctx.now / 36) * 0.8,
     };
   },
@@ -738,12 +739,18 @@ export const sunbatheBehavior = defineBehavior({
     const exitMs = Math.min(800, duration * 0.14);
     if (elapsed < enterMs) return { pose: 'loaf', breath: Math.sin(ctx.now / 650) * 0.02 };
     if (elapsed < duration - exitMs) {
-      // Mostly peaceful melted pancake, with occasional lazy tail flick every ~5.5s
+      // Mostly peaceful melted pancake, with a slow 4-stage lazy tail wave (low -> curl -> mid -> sway -> mid -> curl -> low)
       const bodyElapsed = elapsed - enterMs;
-      const cycleMs = 5400 / ctx.speed;
+      const cycleMs = 6000 / ctx.speed;
       const phase = (bodyElapsed % cycleMs) / cycleMs;
+      let pose: PetPose = 'sunbathe1';
+      if (phase >= 0.56 && phase < 0.63) pose = 'sunbathe3';
+      else if (phase >= 0.63 && phase < 0.71) pose = 'sunbathe2';
+      else if (phase >= 0.71 && phase < 0.8) pose = 'sunbathe4';
+      else if (phase >= 0.8 && phase < 0.88) pose = 'sunbathe2';
+      else if (phase >= 0.88 && phase < 0.95) pose = 'sunbathe3';
       return {
-        pose: phase > 0.72 && phase < 0.9 ? 'sunbathe2' : 'sunbathe1',
+        pose,
         breath: Math.sin(ctx.now / 1050) * 0.032,
       };
     }

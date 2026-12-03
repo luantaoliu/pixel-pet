@@ -28,10 +28,14 @@ export interface QuadrupedHeadSet {
 }
 
 export interface QuadrupedTailSet {
-  /** Normal curved upright tail (8x10). */
+  /** Normal curved upright tail (8x10, leaning right). */
   up: PixelGrid;
-  /** Swaying tail variant (8x10). */
+  /** Optional centered upright intermediate tail (8x10, defaults to `up`). */
+  mid?: PixelGrid;
+  /** Swaying tail variant (8x10, leaning left). */
   sway: PixelGrid;
+  /** Optional sweeping right-curl tail variant (8x10, defaults to `up`). */
+  curl?: PixelGrid;
   /** Low curled tail for sitting / sleeping (8x5). */
   low: PixelGrid;
   /** Puffed bottle-brush tail for angry pose (8x10). */
@@ -179,7 +183,15 @@ function shiftAnchors(
  * Generates all 29 poses and dynamic eye anchors from a compact quadruped definition.
  */
 export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput {
-  const { head, tails } = input;
+  const { head } = input;
+  const tails = {
+    up: input.tails.up,
+    mid: input.tails.mid ?? input.tails.up,
+    sway: input.tails.sway,
+    curl: input.tails.curl ?? input.tails.up,
+    low: input.tails.low,
+    puff: input.tails.puff,
+  };
   const nearLegRecolor = input.legRecolor?.near;
   const farLegRecolor = input.legRecolor?.far ?? FAR_RECOLOR;
   const leg = (grid: PixelGrid, x: number, y: number, far = false): PixelLayer => {
@@ -247,8 +259,8 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
   const happy = makeStand({ headGrid: head.happy, headY: 3, tail: tails.sway, tailY: 2 });
 
   // Smooth 6-frame feline walk cycle (facing left):
-  // Each paw traces a continuous 6-phase loop (reach -> plant -> mid -> push -> lift-back -> swing-fwd)
-  // while head & body stay locked together on the gentle passing rise so it never looks like a 2-frame ping-pong.
+  // Each paw traces a continuous 6-phase loop while the tail flows through a 4-stage sine wave
+  // (sway -> mid -> up -> curl -> up -> mid) synced with the stride!
   const walk1 = makeStand({
     frontNear: LEG_REACH,
     fnDx: -2,
@@ -257,7 +269,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     bnDx: 1,
     backFar: LEG_LIFT_FWD,
     bfDx: -1,
-    tail: tails.up,
+    tail: tails.sway,
     tailY: 3,
   });
   const walk2 = makeStand({
@@ -271,7 +283,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     bnDx: 1,
     backFar: LEG_REACH,
     bfDx: -2,
-    tail: tails.up,
+    tail: tails.mid,
     tailY: 2,
   });
   const walk3 = makeStand({
@@ -281,7 +293,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     backNear: LEG_LIFT_FWD,
     bnDx: -1,
     backFar: LEG_STAND,
-    tail: tails.sway,
+    tail: tails.up,
     tailY: 3,
   });
   const walk4 = makeStand({
@@ -292,7 +304,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     backNear: LEG_REACH,
     bnDx: -2,
     backFar: LEG_BACK,
-    tail: tails.sway,
+    tail: tails.curl,
     tailY: 3,
   });
   const walk5 = makeStand({
@@ -303,7 +315,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     frontFar: LEG_STAND,
     backNear: LEG_STAND,
     backFar: LEG_LIFT_BACK,
-    tail: tails.sway,
+    tail: tails.up,
     tailY: 2,
   });
   const walk6 = makeStand({
@@ -313,7 +325,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     backNear: LEG_BACK,
     backFar: LEG_LIFT_FWD,
     bfDx: -1,
-    tail: tails.up,
+    tail: tails.mid,
     tailY: 3,
   });
 
@@ -448,9 +460,9 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: head.happy, x: 2, y: 9, flipY: true },
   ]);
 
-  // 2nd frame for belly-up roll: playful alternating paw wiggle
+  // 2nd frame for belly-up roll: playful alternating paw wiggle + mid tail lift
   const belly2 = composeGrid(W, H, [
-    { grid: tails.sway, x: 24, y: 10 },
+    { grid: tails.curl, x: 24, y: 10 },
     leg(PAW_UP, 14, 9, true),
     leg(PAW_UP, 21, 7, true),
     { grid: bodies.belly, x: 12, y: 11 },
@@ -459,9 +471,9 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: head.happy, x: 2, y: 9, flipY: true },
   ]);
 
-  // 3rd frame for belly-up roll: relaxed sprawled lounge with blissfully half-closed eyes
+  // 3rd frame for belly-up roll: relaxed sprawled lounge with blissfully half-closed eyes + gently swaying tail
   const belly3 = composeGrid(W, H, [
-    { grid: tails.low, x: 24, y: 13 },
+    { grid: tails.mid, x: 24, y: 10 },
     leg(PAW_UP, 14, 10, true),
     leg(PAW_UP, 22, 9, true),
     { grid: bodies.belly, x: 12, y: 11 },
@@ -470,27 +482,41 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: head.dozy, x: 2, y: 9, flipY: true },
   ]);
 
-  // 2nd frame for grooming: paw wipes across cheek & head bobs slightly
+  // 2nd frame for grooming: paw wipes across cheek + half-swept tail
   const groom2 = composeGrid(W, H, [
-    { grid: tails.sway, x: 22, y: 8 },
+    { grid: tails.curl, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
     { grid: head.blink, x: 4, y: 3 },
     { grid: PAW_GROOM, x: 6, y: 7 },
   ]);
 
-  // 3rd frame for grooming: paw reaches up past cheek/temple without clipping the ear
+  // 3rd frame for grooming: paw reaches up past cheek/temple + high arched tail
   const groom3 = composeGrid(W, H, [
-    { grid: tails.up, x: 22, y: 7 },
+    { grid: tails.mid, x: 22, y: 7 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
     { grid: head.dozy, x: 4, y: 3 },
     { grid: PAW_GROOM, x: 5, y: 6 },
   ]);
 
-  // Idle secondary-motion tail-sway variants for sit & loaf
+  // Multi-stage idle tail-wave variants for sit (low -> curl -> up -> mid -> sway) & loaf (sway -> mid -> up -> curl)
   const sitSway = composeGrid(W, H, [
-    { grid: tails.sway, x: 22, y: 8 },
+    { grid: tails.curl, x: 22, y: 8 },
+    { grid: bodies.sit, x: 11, y: 8 },
+    leg(LEG_SIT_FRONT, 14, 13, true),
+    leg(LEG_SIT_FRONT, 11, 13, false),
+    { grid: head.open, x: 5, y: 2 },
+  ]);
+  const sitSway2 = composeGrid(W, H, [
+    { grid: tails.up, x: 22, y: 8 },
+    { grid: bodies.sit, x: 11, y: 8 },
+    leg(LEG_SIT_FRONT, 14, 13, true),
+    leg(LEG_SIT_FRONT, 11, 13, false),
+    { grid: head.open, x: 5, y: 2 },
+  ]);
+  const sitSway3 = composeGrid(W, H, [
+    { grid: tails.mid, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
     leg(LEG_SIT_FRONT, 11, 13, false),
@@ -502,8 +528,18 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: bodies.loaf, x: 12, y: 9 },
     { grid: head.open, x: 2, y: 7 },
   ]);
+  const loafSway2 = composeGrid(W, H, [
+    { grid: tails.mid, x: 24, y: 5 },
+    { grid: bodies.loaf, x: 12, y: 9 },
+    { grid: head.open, x: 2, y: 7 },
+  ]);
+  const loafSway3 = composeGrid(W, H, [
+    { grid: tails.curl, x: 24, y: 5 },
+    { grid: bodies.loaf, x: 12, y: 9 },
+    { grid: head.open, x: 2, y: 7 },
+  ]);
 
-  // Hind-leg ear scratch 2-frame cycle: clear high-kick silhouette right behind ear
+  // Hind-leg ear scratch 3-frame cycle: progressive high/mid/low kick + 3-stage tail wiggle
   const scratch1 = composeGrid(W, H, [
     { grid: tails.low, x: 22, y: 13 },
     { grid: bodies.sit, x: 11, y: 8 },
@@ -513,50 +549,58 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: PAW_UP, x: 13, y: 6 },
   ]);
   const scratch2 = composeGrid(W, H, [
-    { grid: tails.low, x: 22, y: 13 },
+    { grid: tails.curl, x: 22, y: 9 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
     leg(LEG_SIT_FRONT, 11, 13, false),
     { grid: head.blink, x: 4, y: 4 },
     { grid: PAW_UP, x: 13, y: 8 },
   ]);
+  const scratch3 = composeGrid(W, H, [
+    { grid: tails.up, x: 22, y: 8 },
+    { grid: bodies.sit, x: 11, y: 8 },
+    leg(LEG_SIT_FRONT, 14, 13, true),
+    leg(LEG_SIT_FRONT, 11, 13, false),
+    { grid: head.dozy, x: 4, y: 3 },
+    { grid: PAW_UP, x: 13, y: 7 },
+  ]);
 
   // Cat kneading ("踩奶 / making biscuits"): 4-frame slim natural foreleg lift & soft paw press
-  // Seated haunches leaning gently forward, alternating 2px-lifted slim forelegs and soft ground presses!
+  // Tail flows continuously across 3 distinct upright stages (sway -> mid -> up -> mid -> sway)
   const knead1 = composeGrid(W, H, [
-    { grid: tails.up, x: 24, y: 5 },
+    { grid: tails.sway, x: 24, y: 5 },
     { grid: bodies.sit, x: 13, y: 8 },
     leg(LEG_KNEAD_LIFT, 8, 12, true),
     leg(LEG_KNEAD_DOWN, 11, 13, false),
     { grid: head.dozy, x: 5, y: 3 },
   ]);
   const knead2 = composeGrid(W, H, [
-    { grid: tails.sway, x: 24, y: 5 },
+    { grid: tails.mid, x: 24, y: 5 },
     { grid: bodies.sit, x: 13, y: 8 },
     leg(LEG_KNEAD_DOWN, 7, 13, true),
     leg(LEG_KNEAD_DOWN, 11, 13, false),
     { grid: head.happy, x: 5, y: 4 },
   ]);
   const knead3 = composeGrid(W, H, [
-    { grid: tails.sway, x: 24, y: 5 },
+    { grid: tails.up, x: 24, y: 5 },
     { grid: bodies.sit, x: 13, y: 8 },
     leg(LEG_KNEAD_DOWN, 7, 13, true),
     leg(LEG_KNEAD_LIFT, 11, 12, false),
     { grid: head.dozy, x: 5, y: 3 },
   ]);
   const knead4 = composeGrid(W, H, [
-    { grid: tails.up, x: 24, y: 5 },
+    { grid: tails.mid, x: 24, y: 5 },
     { grid: bodies.sit, x: 13, y: 8 },
     leg(LEG_KNEAD_DOWN, 7, 13, true),
     leg(LEG_KNEAD_DOWN, 11, 13, false),
     { grid: head.dozy, x: 5, y: 4 },
   ]);
 
-  // Big Cat Yawn (打大哈欠): firmly grounded seated body + tightly attached head + progressive pink yawn mouth
+  // Big Cat Yawn (打大哈欠): firmly grounded seated body + tightly attached head + progressive tail rise (low -> curl -> up)
   const YAWN_MOUTH_SMALL: PixelGrid = ['.oo.', 'oppo', '.oo.'];
   const YAWN_MOUTH_WIDE: PixelGrid = ['.ooo.', 'opppo', 'opppo', '.ooo.'];
   const yawn1 = composeGrid(W, H, [
-    { grid: tails.low, x: 22, y: 13 },
+    { grid: tails.curl, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
     leg(LEG_SIT_FRONT, 11, 13, false),
@@ -572,7 +616,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: YAWN_MOUTH_WIDE, x: 9, y: 7 },
   ]);
 
-  // Sunbathe Pancake Melt (晒太阳摊猫饼): flattened blissful melt with stretched paws
+  // Sunbathe Pancake Melt (晒太阳摊猫饼): 4-stage lazy tail wave (low -> curl -> mid -> sway)
   const sunbathe1 = composeGrid(W, H, [
     { grid: tails.low, x: 24, y: 13 },
     { grid: SPLAT_PAW_F, x: 0, y: 15 },
@@ -581,6 +625,20 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: head.sleep, x: 2, y: 9 },
   ]);
   const sunbathe2 = composeGrid(W, H, [
+    { grid: tails.mid, x: 24, y: 9 },
+    { grid: SPLAT_PAW_F, x: 0, y: 15 },
+    { grid: SPLAT_PAW_B, x: 24, y: 15 },
+    { grid: bodies.sleep, x: 11, y: 12 },
+    { grid: head.dozy, x: 2, y: 9 },
+  ]);
+  const sunbathe3 = composeGrid(W, H, [
+    { grid: tails.curl, x: 24, y: 9 },
+    { grid: SPLAT_PAW_F, x: 0, y: 15 },
+    { grid: SPLAT_PAW_B, x: 24, y: 15 },
+    { grid: bodies.sleep, x: 11, y: 12 },
+    { grid: head.sleep, x: 2, y: 9 },
+  ]);
+  const sunbathe4 = composeGrid(W, H, [
     { grid: tails.sway, x: 24, y: 9 },
     { grid: SPLAT_PAW_F, x: 0, y: 15 },
     { grid: SPLAT_PAW_B, x: 24, y: 15 },
@@ -672,9 +730,14 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     groom2,
     groom3,
     sitSway,
+    sitSway2,
+    sitSway3,
     loafSway,
+    loafSway2,
+    loafSway3,
     scratch1,
     scratch2,
+    scratch3,
     knead1,
     knead2,
     knead3,
@@ -688,6 +751,8 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     yawn2,
     sunbathe1,
     sunbathe2,
+    sunbathe3,
+    sunbathe4,
     boxPeek,
   };
 
@@ -697,6 +762,8 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
   const eyeAnchors: Partial<Record<PetPose, readonly EyeAnchor[]>> = {
     loaf: shiftAnchors(head.eyeAnchors, 2, 7),
     loafSway: shiftAnchors(head.eyeAnchors, 2, 7),
+    loafSway2: shiftAnchors(head.eyeAnchors, 2, 7),
+    loafSway3: shiftAnchors(head.eyeAnchors, 2, 7),
     stand: shiftAnchors(head.eyeAnchors, 2, 4),
     walk1: shiftAnchors(head.eyeAnchors, 2, 4),
     walk2: shiftAnchors(head.eyeAnchors, 2, 3),
@@ -706,6 +773,8 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     walk6: shiftAnchors(head.eyeAnchors, 2, 4),
     sit: shiftAnchors(head.eyeAnchors, 5, 2),
     sitSway: shiftAnchors(head.eyeAnchors, 5, 2),
+    sitSway2: shiftAnchors(head.eyeAnchors, 5, 2),
+    sitSway3: shiftAnchors(head.eyeAnchors, 5, 2),
     alert: shiftAnchors(head.eyeAnchors, 2, 3),
     held1: shiftAnchors(heldAnchors, 2, 3),
     jump: shiftAnchors(head.eyeAnchors, 2, 2),

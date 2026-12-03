@@ -1189,8 +1189,10 @@ export class PetBrain implements PropAIHost {
       }
       case 'stretch':
         return { pose: 'stretch', breath: 0, shakeX: 0 };
-      case 'eat-prop':
-        return { pose: Math.floor(now / 160) % 2 === 0 ? 'eat' : 'crouch', breath: 0, shakeX: 0 };
+      case 'eat-prop': {
+        const seq: readonly PetPose[] = ['eat', 'crouch', 'happy'];
+        return { pose: seq[Math.floor(now / (155 / this.speed)) % seq.length], breath: 0, shakeX: 0 };
+      }
       case 'crouch-prop':
         if (now < this.propAI.teaseSwatUntil) return { pose: 'swat', breath: 0, shakeX: 0 };
         return { pose: 'crouch', breath: 0, shakeX: Math.sin(now / 46) * 1.5 };
@@ -1226,16 +1228,32 @@ export class PetBrain implements PropAIHost {
       case 'sit':
       case 'seek-attention': {
         if (now < this.blinkUntil) return { pose: 'blink', breath, shakeX: 0 };
-        const sway = now % 2800 < 560;
-        return { pose: sway ? 'sitSway' : 'sit', breath, shakeX: 0 };
+        // Smooth 4-stage idle tail wave (low -> curl -> up -> mid -> up -> curl -> low)
+        const sitCycleMs = 4200 / this.speed;
+        const sitT = (now % sitCycleMs) / sitCycleMs;
+        let sitPose: PetPose = 'sit';
+        if (sitT >= 0.52 && sitT < 0.6) sitPose = 'sitSway';
+        else if (sitT >= 0.6 && sitT < 0.68) sitPose = 'sitSway2';
+        else if (sitT >= 0.68 && sitT < 0.78) sitPose = 'sitSway3';
+        else if (sitT >= 0.78 && sitT < 0.86) sitPose = 'sitSway2';
+        else if (sitT >= 0.86 && sitT < 0.94) sitPose = 'sitSway';
+        return { pose: sitPose, breath, shakeX: 0 };
       }
       case 'idle-stand':
         return { pose: now < this.blinkUntil ? 'blink' : 'stand', breath, shakeX: 0 };
       case 'rest':
       default: {
         if (now < this.blinkUntil) return { pose: 'dozy', breath, shakeX: 0 };
-        const sway = now % 3400 < 620;
-        return { pose: sway ? 'loafSway' : 'loaf', breath, shakeX: 0 };
+        // Smooth 4-stage idle loaf tail wave (up -> mid -> sway -> mid -> up -> curl -> up)
+        const loafCycleMs = 4600 / this.speed;
+        const loafT = (now % loafCycleMs) / loafCycleMs;
+        let loafPose: PetPose = 'loaf';
+        if (loafT >= 0.44 && loafT < 0.53) loafPose = 'loafSway2';
+        else if (loafT >= 0.53 && loafT < 0.63) loafPose = 'loafSway';
+        else if (loafT >= 0.63 && loafT < 0.72) loafPose = 'loafSway2';
+        else if (loafT >= 0.72 && loafT < 0.82) loafPose = 'loaf';
+        else if (loafT >= 0.82 && loafT < 0.92) loafPose = 'loafSway3';
+        return { pose: loafPose, breath, shakeX: 0 };
       }
     }
   }

@@ -27,9 +27,14 @@ export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPos
   groom2: 'groom',
   groom3: 'groom',
   sitSway: 'sit',
+  sitSway2: 'sit',
+  sitSway3: 'sit',
   loafSway: 'loaf',
+  loafSway2: 'loaf',
+  loafSway3: 'loaf',
   scratch1: 'groom',
   scratch2: 'sit',
+  scratch3: 'groom',
   knead1: 'crouch',
   knead2: 'loaf',
   knead3: 'crouch',
@@ -43,6 +48,8 @@ export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPos
   yawn2: 'happy',
   sunbathe1: 'sleep',
   sunbathe2: 'dozy',
+  sunbathe3: 'sleep',
+  sunbathe4: 'dozy',
   boxPeek: 'crouch',
 };
 

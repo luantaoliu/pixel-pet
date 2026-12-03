@@ -379,13 +379,14 @@ describe('PetBrain core interactions & physics', () => {
     expect(rig.brain.triggerBehavior('scratch-ear', layoutWithCard, now.t)).toBe(true);
     expect(rig.brain.activity).toBe('scratch-ear');
     const scratchPoses = new Set<string>();
-    for (let i = 0; i < 6; i++) {
-      now.t += 120;
+    for (let i = 0; i < 12; i++) {
+      now.t += 110;
       rig.brain.step(1 / 60, now.t, layoutWithCard);
       scratchPoses.add(rig.brain.resolveVisual(now.t).pose);
     }
     expect(scratchPoses.has('scratch1')).toBe(true);
     expect(scratchPoses.has('scratch2')).toBe(true);
+    expect(scratchPoses.has('scratch3')).toBe(true);
 
     expect(rig.brain.triggerBehavior('shake-off', layoutWithCard, now.t)).toBe(true);
     expect(rig.brain.activity).toBe('shake-off');
@@ -481,13 +482,38 @@ describe('PetBrain core interactions & physics', () => {
 
     expect(rig.brain.triggerBehavior('sunbathe', layoutWithCard, now.t)).toBe(true);
     const sunPoses = new Set<string>();
-    for (let i = 0; i < 45; i++) {
+    for (let i = 0; i < 50; i++) {
       now.t += 180;
       rig.brain.step(0.18, now.t, layoutWithCard);
       sunPoses.add(rig.brain.resolveVisual(now.t).pose);
     }
     expect(sunPoses.has('sunbathe1')).toBe(true);
     expect(sunPoses.has('sunbathe2')).toBe(true);
+    expect(sunPoses.has('sunbathe3')).toBe(true);
+    expect(sunPoses.has('sunbathe4')).toBe(true);
+
+    // Idle sit & rest (loaf) tail waves must each cycle across >= 4 distinct poses
+    rig.brain.enter('sit', 12000, now.t, { force: true });
+    const sitPoses = new Set<string>();
+    for (let i = 0; i < 48; i++) {
+      now.t += 100;
+      sitPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(sitPoses.has('sit')).toBe(true);
+    expect(sitPoses.has('sitSway')).toBe(true);
+    expect(sitPoses.has('sitSway2')).toBe(true);
+    expect(sitPoses.has('sitSway3')).toBe(true);
+
+    rig.brain.enter('rest', 12000, now.t, { force: true });
+    const loafPoses = new Set<string>();
+    for (let i = 0; i < 52; i++) {
+      now.t += 100;
+      loafPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(loafPoses.has('loaf')).toBe(true);
+    expect(loafPoses.has('loafSway')).toBe(true);
+    expect(loafPoses.has('loafSway2')).toBe(true);
+    expect(loafPoses.has('loafSway3')).toBe(true);
   });
 
   it('falls naturally without teleporting to floor when hiding a shelf with active props or mid-jump', () => {

@@ -2,11 +2,21 @@ import { createQuadrupedKit, type QuadrupedBodyOverrides, type QuadrupedHeadSet,
 import type { PetPalette, PetSkinDefinition } from '../types';
 import { defineSkin } from './registry';
 
+// 4-stage smooth tail wave: sway (left) -> mid (center) -> up (right) -> curl (low-right sweep)
+const BASE_TAIL_SWAY = ['.ooo....', 'occlo...', '.ollo...', '..olmo..', '..ollo..', '.olmo...', '.ollo...', 'ollo....', 'ooo.....', '........'];
+const BASE_TAIL_MID = ['...ooo..', '..olcco.', '..ollo..', '..olmo..', '..ollo..', '.olmo...', '.ollo...', 'ollo....', 'ooo.....', '........'];
 const BASE_TAIL_UP = ['....ooo.', '...olcco', '...ollo.', '..olmo..', '..ollo..', '.olmo...', '.ollo...', 'ollo....', 'ooo.....', '........'];
-const BASE_TAIL_SWAY = ['..ooo...', '.occlo..', '..ollo..', '..olmo..', '..ollo..', '.olmo...', '.ollo...', 'ollo....', 'ooo.....', '........'];
+const BASE_TAIL_CURL = ['........', '.....ooo', '....olco', '...olmo.', '..ollo..', '..olmo..', '.ollo...', 'ollo....', 'ooo.....', '........'];
 const BASE_TAIL_LOW = ['........', '.oooooo.', 'ollmllco', '.oooooo.', '........'];
 const BASE_TAIL_PUFF = ['..ooooo.', '.ollmcco', 'olllmlco', 'olmlmllo', 'ollmlmo.', '.olmlo..', '.olmo...', 'ollo....', 'ooo.....', '........'];
-const BASE_TAILS: QuadrupedTailSet = { up: BASE_TAIL_UP, sway: BASE_TAIL_SWAY, low: BASE_TAIL_LOW, puff: BASE_TAIL_PUFF };
+const BASE_TAILS: QuadrupedTailSet = {
+  up: BASE_TAIL_UP,
+  mid: BASE_TAIL_MID,
+  sway: BASE_TAIL_SWAY,
+  curl: BASE_TAIL_CURL,
+  low: BASE_TAIL_LOW,
+  puff: BASE_TAIL_PUFF,
+};
 
 function makeTabbyHead(pupilColor: string, sparkleColor = '#fff8e3', eyeToken = 'e'): QuadrupedHeadSet {
   const open = [
@@ -184,7 +194,9 @@ export const calicoCatSkin: PetSkinDefinition = buildCatSkin(
   },
   {
     up: ['....ooo.', '...ombco', '...ombo.', '..ommo..', '..ollo..', '.obbo...', '.ollo...', 'ollo....', 'ooo.....', '........'],
-    sway: ['..ooo...', '.ocbmo..', '..ombo..', '..ommo..', '..ollo..', '.obbo...', '.ollo...', 'ollo....', 'ooo.....', '........'],
+    mid: ['...ooo..', '..ombco.', '..ombo..', '..ommo..', '..ollo..', '.obbo...', '.ollo...', 'ollo....', 'ooo.....', '........'],
+    sway: ['.ooo....', 'ocbmo...', '.ombo...', '..ommo..', '..ollo..', '.obbo...', '.ollo...', 'ollo....', 'ooo.....', '........'],
+    curl: ['........', '.....ooo', '....obco', '...ommo.', '..ollo..', '..obbo..', '.ollo...', 'ollo....', 'ooo.....', '........'],
     low: ['........', '.oooooo.', 'olmmbbco', '.oooooo.', '........'],
     puff: BASE_TAIL_PUFF,
   },
@@ -233,7 +245,9 @@ function makeSiameseSkin(
   };
   const tails: QuadrupedTailSet = {
     up: ['....ooo.', '...ommmo', '...ommo.', '..ommo..', '..ommo..', '.ommo...', '.okmo...', 'oklo....', 'ooo.....', '........'],
-    sway: ['..ooo...', '.ommmo..', '..ommo..', '..ommo..', '..ommo..', '.ommo...', '.okmo...', 'oklo....', 'ooo.....', '........'],
+    mid: ['...ooo..', '..ommmo.', '..ommo..', '..ommo..', '..ommo..', '.ommo...', '.okmo...', 'oklo....', 'ooo.....', '........'],
+    sway: ['.ooo....', 'ommmo...', '.ommo...', '..ommo..', '..ommo..', '.ommo...', '.okmo...', 'oklo....', 'ooo.....', '........'],
+    curl: ['........', '.....ooo', '....ommo', '...ommo.', '..ommo..', '..ommo..', '.okmo...', 'oklo....', 'ooo.....', '........'],
     low: ['........', '.oooooo.', 'okmmmmmo', '.oooooo.', '........'],
     puff: ['..ooooo.', '.ommmmmo', 'ommmmmmo', 'ommmmmmo', 'ommmmmo.', '.omkmo..', '.okmo...', 'oklo....', 'ooo.....', '........'],
   };
@@ -358,7 +372,9 @@ export const ragdollCatSkin: PetSkinDefinition = buildCatSkin(
   },
   {
     up: ['....ooo.', '...ommmo', '...ommo.', '..ommo..', '..ommo..', '.ommo...', '.olmo...', 'ollo....', 'ooo.....', '........'],
-    sway: ['..ooo...', '.ommmo..', '..ommo..', '..ommo..', '..ommo..', '.ommo...', '.olmo...', 'ollo....', 'ooo.....', '........'],
+    mid: ['...ooo..', '..ommmo.', '..ommo..', '..ommo..', '..ommo..', '.ommo...', '.olmo...', 'ollo....', 'ooo.....', '........'],
+    sway: ['.ooo....', 'ommmo...', '.ommo...', '..ommo..', '..ommo..', '.ommo...', '.olmo...', 'ollo....', 'ooo.....', '........'],
+    curl: ['........', '.....ooo', '....ommo', '...ommo.', '..ommo..', '..ommo..', '.olmo...', 'ollo....', 'ooo.....', '........'],
     low: ['........', '.oooooo.', 'ommmmmmo', '.oooooo.', '........'],
     puff: BASE_TAIL_PUFF,
   },
