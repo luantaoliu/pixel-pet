@@ -157,8 +157,8 @@ const LEG_JUMP_B: PixelGrid = ['oo..', 'olo.', '.oco', '.ooo'];
 const PAW_SWAT: PixelGrid = ['.ooo..', 'ocpco.', 'occco.', '.oloo.', '..oo..'];
 const PAW_GROOM: PixelGrid = ['.oo.', 'ocpo', 'olco', '.oo.'];
 const PAW_UP: PixelGrid = ['.oo.', 'ocpo', 'olo.', '.oo.'];
-const KNEAD_PAW_UP: PixelGrid = ['.oo.', 'ocpo', 'olco', '.oo.'];
-const KNEAD_PAW_FLAT: PixelGrid = ['..oo.', '.olco', 'occco', 'ooooo'];
+const LEG_KNEAD_LIFT: PixelGrid = ['.olo', 'oco.', 'ooo.'];
+const LEG_KNEAD_DOWN: PixelGrid = ['.olo', '.olo', '.olo', 'occo', 'oooo'];
 const TAIL_DROOP: PixelGrid = ['ooo...', '.ollo.', '..olmo', '..ollo', '..olco', '...oo.'];
 const ARM_FLAIL_A: PixelGrid = ['.ooo.', 'occlo', '.ooo.'];
 const ARM_FLAIL_B: PixelGrid = ['..oo.', '.oclo', 'ocoo.'];
@@ -521,35 +521,35 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: PAW_UP, x: 13, y: 8 },
   ]);
 
-  // Cat kneading ("踩奶 / making biscuits"): 4-frame rhythmic side-by-side front paw lift & press
-  // Low cozy crouch with head looking down over two clearly silhouetted front paws (never covering face)!
+  // Cat kneading ("踩奶 / making biscuits"): 4-frame slim natural foreleg lift & soft paw press
+  // Seated haunches leaning gently forward, alternating 2px-lifted slim forelegs and soft ground presses!
   const knead1 = composeGrid(W, H, [
     { grid: tails.up, x: 24, y: 5 },
-    { grid: bodies.loaf, x: 12, y: 9 },
-    { grid: head.dozy, x: 4, y: 4 },
-    { grid: KNEAD_PAW_UP, x: 4, y: 12 },
-    { grid: KNEAD_PAW_FLAT, x: 9, y: 14 },
+    { grid: bodies.sit, x: 13, y: 8 },
+    leg(LEG_KNEAD_LIFT, 8, 12, true),
+    leg(LEG_KNEAD_DOWN, 11, 13, false),
+    { grid: head.dozy, x: 5, y: 3 },
   ]);
   const knead2 = composeGrid(W, H, [
     { grid: tails.sway, x: 24, y: 5 },
-    { grid: bodies.loaf, x: 12, y: 9 },
-    { grid: head.happy, x: 4, y: 5 },
-    { grid: KNEAD_PAW_FLAT, x: 4, y: 14 },
-    { grid: KNEAD_PAW_FLAT, x: 9, y: 14 },
+    { grid: bodies.sit, x: 13, y: 8 },
+    leg(LEG_KNEAD_DOWN, 7, 13, true),
+    leg(LEG_KNEAD_DOWN, 11, 13, false),
+    { grid: head.happy, x: 5, y: 4 },
   ]);
   const knead3 = composeGrid(W, H, [
     { grid: tails.sway, x: 24, y: 5 },
-    { grid: bodies.loaf, x: 12, y: 9 },
-    { grid: head.dozy, x: 4, y: 4 },
-    { grid: KNEAD_PAW_FLAT, x: 4, y: 14 },
-    { grid: KNEAD_PAW_UP, x: 9, y: 12 },
+    { grid: bodies.sit, x: 13, y: 8 },
+    leg(LEG_KNEAD_DOWN, 7, 13, true),
+    leg(LEG_KNEAD_LIFT, 11, 12, false),
+    { grid: head.dozy, x: 5, y: 3 },
   ]);
   const knead4 = composeGrid(W, H, [
     { grid: tails.up, x: 24, y: 5 },
-    { grid: bodies.loaf, x: 12, y: 9 },
-    { grid: head.dozy, x: 4, y: 5 },
-    { grid: KNEAD_PAW_FLAT, x: 4, y: 14 },
-    { grid: KNEAD_PAW_FLAT, x: 9, y: 14 },
+    { grid: bodies.sit, x: 13, y: 8 },
+    leg(LEG_KNEAD_DOWN, 7, 13, true),
+    leg(LEG_KNEAD_DOWN, 11, 13, false),
+    { grid: head.dozy, x: 5, y: 4 },
   ]);
 
   // Big Cat Yawn (打大哈欠): firmly grounded seated body + tightly attached head + progressive pink yawn mouth
