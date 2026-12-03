@@ -162,7 +162,6 @@ const PAW_SWAT: PixelGrid = ['.ooo..', 'ocpco.', 'occco.', '.oloo.', '..oo..'];
 const PAW_GROOM: PixelGrid = ['.oo.', 'ocpo', 'olco', '.oo.'];
 const PAW_UP: PixelGrid = ['.oo.', 'ocpo', 'olo.', '.oo.'];
 const LEG_KNEAD_LIFT: PixelGrid = ['.olo', 'oco.', 'ooo.'];
-const LEG_KNEAD_DOWN: PixelGrid = ['.olo', '.olo', '.olo', 'occo', 'oooo'];
 const TAIL_DROOP: PixelGrid = ['ooo...', '.ollo.', '..olmo', '..ollo', '..olco', '...oo.'];
 const ARM_FLAIL_A: PixelGrid = ['.ooo.', 'occlo', '.ooo.'];
 const ARM_FLAIL_B: PixelGrid = ['..oo.', '.oclo', 'ocoo.'];
@@ -565,36 +564,60 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: PAW_UP, x: 13, y: 7 },
   ]);
 
-  // Cat kneading ("踩奶 / making biscuits"): 4-frame slim natural foreleg lift & soft paw press
-  // Tail flows continuously across 3 distinct upright stages (sway -> mid -> up -> mid -> sway)
-  const knead1 = composeGrid(W, H, [
-    { grid: tails.sway, x: 24, y: 5 },
-    { grid: bodies.sit, x: 13, y: 8 },
-    leg(LEG_KNEAD_LIFT, 8, 12, true),
-    leg(LEG_KNEAD_DOWN, 11, 13, false),
-    { grid: head.dozy, x: 5, y: 3 },
-  ]);
-  const knead2 = composeGrid(W, H, [
-    { grid: tails.mid, x: 24, y: 5 },
-    { grid: bodies.sit, x: 13, y: 8 },
-    leg(LEG_KNEAD_DOWN, 7, 13, true),
-    leg(LEG_KNEAD_DOWN, 11, 13, false),
-    { grid: head.happy, x: 5, y: 4 },
-  ]);
-  const knead3 = composeGrid(W, H, [
-    { grid: tails.up, x: 24, y: 5 },
-    { grid: bodies.sit, x: 13, y: 8 },
-    leg(LEG_KNEAD_DOWN, 7, 13, true),
-    leg(LEG_KNEAD_LIFT, 11, 12, false),
-    { grid: head.dozy, x: 5, y: 3 },
-  ]);
-  const knead4 = composeGrid(W, H, [
-    { grid: tails.mid, x: 24, y: 5 },
-    { grid: bodies.sit, x: 13, y: 8 },
-    leg(LEG_KNEAD_DOWN, 7, 13, true),
-    leg(LEG_KNEAD_DOWN, 11, 13, false),
-    { grid: head.dozy, x: 5, y: 4 },
-  ]);
+  // Cat kneading ("踩奶 / making biscuits"): 4-frame natural quadruped cat stance (rounded body + 4 slim legs)
+  // Alternating front paw 2px lift -> downward cushion press with 1px body/head dip + 3-stage smooth tail wave!
+  const knead1 = makeStand({
+    headGrid: head.dozy,
+    bodyY: 8,
+    headY: 4,
+    frontNear: LEG_KNEAD_LIFT,
+    fnDx: -2,
+    fnDy: -1,
+    frontFar: LEG_FWD,
+    ffDx: -1,
+    backNear: LEG_STAND,
+    backFar: LEG_STAND,
+    tail: tails.sway,
+    tailY: 3,
+  });
+  const knead2 = makeStand({
+    headGrid: head.happy,
+    bodyY: 9,
+    headY: 5,
+    frontNear: LEG_FWD,
+    fnDx: -1,
+    frontFar: LEG_STAND,
+    backNear: LEG_STAND,
+    backFar: LEG_STAND,
+    tail: tails.mid,
+    tailY: 4,
+  });
+  const knead3 = makeStand({
+    headGrid: head.dozy,
+    bodyY: 8,
+    headY: 4,
+    frontNear: LEG_FWD,
+    fnDx: -1,
+    frontFar: LEG_KNEAD_LIFT,
+    ffDx: -1,
+    ffDy: -1,
+    backNear: LEG_STAND,
+    backFar: LEG_STAND,
+    tail: tails.up,
+    tailY: 3,
+  });
+  const knead4 = makeStand({
+    headGrid: head.dozy,
+    bodyY: 9,
+    headY: 5,
+    frontNear: LEG_STAND,
+    frontFar: LEG_FWD,
+    ffDx: -1,
+    backNear: LEG_STAND,
+    backFar: LEG_STAND,
+    tail: tails.mid,
+    tailY: 4,
+  });
 
   // Big Cat Yawn (打大哈欠): firmly grounded seated body + tightly attached head + progressive tail rise (low -> curl -> up)
   const YAWN_MOUTH_SMALL: PixelGrid = ['.oo.', 'oppo', '.oo.'];
