@@ -1,6 +1,6 @@
 {
   "name": "pixel-pet",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Zero-dependency pixel-art desktop pet companion with spring physics, dynamic DOM platforms, timed prop drops, 8-bit sound, and multi-pet social encounters.",
   "author": "luantao <hslven@outlook.com>",
   "license": "MIT",
@@ -39,6 +39,28 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/types/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "vue": [
+        "dist/types/vue.d.ts"
+      ],
+      "react": [
+        "dist/types/react.d.ts"
+      ],
+      "skins": [
+        "dist/types/species/cat-skins.d.ts"
+      ],
+      "props": [
+        "dist/types/props/builtins.d.ts"
+      ],
+      "species/cat": [
+        "dist/types/species/cat.d.ts"
+      ],
+      "species/dog": [
+        "dist/types/species/dog.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
