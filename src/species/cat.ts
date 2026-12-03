@@ -1,11 +1,69 @@
+import { defineBehavior } from '../behaviors/registry';
+import { randomRange } from '../core/spring';
 import type { PetSpeciesDefinition } from '../types';
 import { catSkins, tuxedoCatSkin } from './cat-skins';
 import { createEmotes, definePet } from './registry';
 
+/** Cat-exclusive cozy behavior: unhurried 4-phase alternating front-paw kneading ("踩奶") with soft purrs. */
+export const kneadBehavior = defineBehavior({
+  id: 'knead',
+  label: '踩奶',
+  activity: 'knead',
+  weight(ctx) {
+    if (ctx.mood.affection < 0.25) return 0;
+    return 0.32 + ctx.mood.affection * 0.45;
+  },
+  enter(ctx) {
+    ctx.startActivity('knead', randomRange(7500, 12000), { priority: 1, force: true });
+    ctx.state.nextBeatAt = ctx.now + 760;
+    ctx.state.beats = 0;
+    ctx.playSound('purr', 0.55);
+    ctx.emitRawEmote('踩踩~', '#e07569');
+  },
+  step(ctx, elapsed, duration) {
+    const enterMs = 450;
+    const exitMs = 550;
+    if (elapsed < enterMs || elapsed >= duration - exitMs) return;
+    const pressPeriod = 760 / ctx.speed;
+    if (ctx.now >= ((ctx.state.nextBeatAt as number) || 0)) {
+      ctx.state.nextBeatAt = ctx.now + pressPeriod;
+      const beats = ((ctx.state.beats as number) || 0) + 1;
+      ctx.state.beats = beats;
+      ctx.impulseSquash(-0.55);
+      if (beats % 3 === 0) {
+        ctx.playSound('purr', 0.48);
+        ctx.emitRawEmote('♥', '#e07569');
+      }
+    }
+  },
+  resolveVisual(ctx, elapsed, duration) {
+    const enterMs = Math.min(450, duration * 0.12);
+    const exitMs = Math.min(550, duration * 0.12);
+    if (elapsed < enterMs) {
+      return { pose: 'loaf', breath: Math.sin(ctx.now / 620) * 0.018 };
+    }
+    if (elapsed >= duration - exitMs) {
+      return { pose: 'dozy', breath: Math.sin(ctx.now / 680) * 0.02 };
+    }
+    const seq: readonly ('knead1' | 'knead2' | 'knead3' | 'knead4')[] = [
+      'knead1',
+      'knead2',
+      'knead3',
+      'knead4',
+    ];
+    const frameMs = 380 / ctx.speed;
+    const idx = Math.floor((elapsed - enterMs) / frameMs) % seq.length;
+    return {
+      pose: seq[idx],
+      breath: Math.sin(ctx.now / 680) * 0.022,
+    };
+  },
+});
+
 /**
  * Built-in Cat species with decoupled multi-coat skin support!
  * Defaults to the tuxedo cat ("奶牛猫") skin while supporting 8 built-in coats
- * via `<VPet species="cat" skin="tuxedo | orange | calico | siamese-seal | siamese-blue | black | silver | ragdoll" />`.
+ * via `<VPet species="cat" skin="tuxedo | orange | calico | siamese-seal | black | silver | ragdoll" />`.
  */
 export const catSpecies: PetSpeciesDefinition = definePet({
   id: 'cat',
@@ -31,9 +89,9 @@ export const catSpecies: PetSpeciesDefinition = definePet({
   frames: tuxedoCatSkin.frames,
   eyeAnchors: tuxedoCatSkin.eyeAnchors,
   personality: {
-    walkSpeed: 54,
-    chaseSpeed: 112,
-    jumpSpeed: 520,
+    walkSpeed: 44,
+    chaseSpeed: 84,
+    jumpSpeed: 480,
     bounce: { stiffness: 310, damping: 12 },
     annoyanceThreshold: 6,
     swatToysOffLedge: true,
@@ -68,11 +126,12 @@ export const catSpecies: PetSpeciesDefinition = definePet({
     }),
   },
   behaviors: {
-    propApproaches: ['walk', 'pounce', 'bipedal', 'sprint'],
+    extra: [kneadBehavior],
+    propApproaches: ['walk', 'pounce', 'sprint'],
     hooks: {
       onTap(ctx, recentTapCount) {
         if (ctx.state.__activity === 'belly-trap') {
-          if (recentTapCount >= 2) {
+          if (recentTapCount >= 2 && ctx.mood.affection < 0.75) {
             ctx.impulseSquash(2.0);
             ctx.emitSlash(ctx.pos.x + ctx.pos.facing * 26, ctx.pos.y - 34);
             ctx.playSound('swat');

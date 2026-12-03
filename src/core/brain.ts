@@ -34,11 +34,20 @@ export interface PetBrainOptions {
   sound?: SoundEngine;
   circadian?: boolean;
   pounceCursor?: boolean;
+  speed?: number;
+  durations?: Partial<Record<PetActivity, number | [number, number]>>;
+  decisionInterval?: [number, number];
   /** Injectable clock hour provider (0..23) for deterministic testing. */
   getHour?: () => number;
 }
 
-const MOOD_STORAGE_KEY = 'vue-pixel-pet:affection';
+/** 瞬时反射类动作：保持轻快，不被 speed 拖成慢动作 */
+const SNAPPY_ACTIVITIES: ReadonlySet<PetActivity> = new Set([
+  'boing',
+  'startle',
+  'bonk',
+  'dizzy',
+]);
 
 /**
  * Slim, composable behavioral state machine.
@@ -50,10 +59,13 @@ export class PetBrain implements PropAIHost {
   readonly mood: PetMoodState = { affection: 0.35, annoyed: 0, energy: 0.85 };
   circadian: boolean;
   pounceCursor: boolean;
+  speed: number;
 
   private readonly propAI: PropAI;
   private readonly sound?: SoundEngine;
   private readonly getHour: () => number;
+  private readonly durations?: Partial<Record<PetActivity, number | [number, number]>>;
+  private readonly decisionInterval: [number, number];
   private slot: ActivitySlot;
   private activityState: Record<string, unknown> = {};
   private cooldowns = new Map<string, number>();
@@ -74,10 +86,18 @@ export class PetBrain implements PropAIHost {
   private lastPointerMoveAt = 0;
   private cursorWiggleSamples: Array<{ x: number; y: number; t: number }> = [];
   private lastPeerX: number | null = null;
+  private typingTargetX: number | null = null;
+  private typingGazeUntil = 0;
   private idleGlanceDir: -1 | 0 | 1 = 0;
   private nextIdleGlanceAt = 0;
   private lookOffset = 0;
   private lastLayout: WorldLayout | null = null;
+  private heldStartedAt = 0;
+  private heldSpeed = 0;
+  private lastDragMoveAt = 0;
+  private propSuppressUntil = 0;
+  private suppressedPropUids = new Set<number>();
+  private pendingBehavior: { id: string; expiresAt: number } | null = null;
 
   constructor(
     species: PetSpeciesDefinition,
@@ -90,16 +110,18 @@ export class PetBrain implements PropAIHost {
     this.sound = options?.sound;
     this.circadian = options?.circadian ?? true;
     this.pounceCursor = options?.pounceCursor ?? true;
+    this.speed = clamp(options?.speed ?? 1, 0.25, 3);
+    this.durations = options?.durations;
+    this.decisionInterval = options?.decisionInterval ?? [8500, 16000];
     this.getHour = options?.getHour ?? (() => new Date().getHours());
     this.propAI = new PropAI(physics, props, particles);
 
     const now = performance.now();
     this.lastUserInteractionAt = now;
     this.lastPointerMoveAt = now - 5000;
-    this.nextDecisionAt = now + randomRange(2400, 4000);
+    this.nextDecisionAt = now + randomRange(5500, 9500) / this.speed;
     this.nextBlinkAt = now + randomRange(2200, 5000);
     this.nextIdleGlanceAt = now + randomRange(3200, 6200);
-    this.mood.affection = this.loadAffection();
     this.slot = {
       activity: 'rest',
       startedAt: now,
@@ -172,6 +194,33 @@ export class PetBrain implements PropAIHost {
     return true;
   }
 
+  setSpeed(next: number): void {
+    if (!Number.isFinite(next)) return;
+    this.speed = clamp(next, 0.25, 3);
+  }
+
+  private resolveDuration(activity: PetActivity, fallbackMs: number): number {
+    if (!Number.isFinite(fallbackMs)) return fallbackMs;
+    const custom = this.durations?.[activity];
+    if (custom !== undefined) {
+      if (Array.isArray(custom)) {
+        const [min, max] = custom;
+        return Math.max(100, randomRange(min, Math.max(min, max)));
+      }
+      return Math.max(100, custom);
+    }
+    if (SNAPPY_ACTIVITIES.has(activity)) return fallbackMs;
+    return Math.max(150, fallbackMs / this.speed);
+  }
+
+  private nextIdleDelay(): number {
+    const [min, max] = this.decisionInterval;
+    if (this.mood.energy < 0.42) {
+      return randomRange(Math.min(min, 2400), Math.min(max, 4200));
+    }
+    return randomRange(min, Math.max(min, max)) / this.speed;
+  }
+
   enter(
     activity: PetActivity,
     durationMs: number,
@@ -182,10 +231,11 @@ export class PetBrain implements PropAIHost {
     if (!opts.force && !this.canTransition(activity, priority, now)) {
       return false;
     }
+    const resolvedDuration = this.resolveDuration(activity, durationMs);
     this.slot = {
       activity,
       startedAt: now,
-      until: Number.isFinite(durationMs) ? now + durationMs : Infinity,
+      until: Number.isFinite(resolvedDuration) ? now + resolvedDuration : Infinity,
       locked: opts.locked ?? false,
       priority,
       behaviorSpec: opts.behaviorSpec,
@@ -217,6 +267,7 @@ export class PetBrain implements PropAIHost {
       currentSurface,
       now,
       dt,
+      speed: this.speed,
       quietMs: now - this.lastUserInteractionAt,
       hour: this.circadian ? this.getHour() : null,
       pointer: {
@@ -233,7 +284,7 @@ export class PetBrain implements PropAIHost {
       setFacing: dir => {
         this.physics.facing = dir;
       },
-      walkStep: speed => this.physics.walkStep(speed, dt, currentSurface),
+      walkStep: speed => this.physics.walkStep(speed * this.speed, dt, currentSurface),
       setSquashTarget: target => {
         this.physics.squash.target = target;
       },
@@ -250,9 +301,9 @@ export class PetBrain implements PropAIHost {
         this.physics.launchFreefall(vx, vy);
       },
       startActivity: (act, dur, opts) => this.enter(act, dur, now, opts),
-      endActivity: (next = 'rest', dur = 2600) => {
+      endActivity: (next = 'rest', dur = 5000) => {
         this.enter(next, dur, now, { force: true });
-        this.nextDecisionAt = now + randomRange(2200, 4200);
+        this.nextDecisionAt = now + this.nextIdleDelay();
       },
       adjustAffection: delta => this.adjustAffection(delta),
       emitEmote: (key, color = '#e07569', overrideText) => {
@@ -364,7 +415,9 @@ export class PetBrain implements PropAIHost {
     const currentSurface =
       this.lastLayout.allSurfaces.find(s => s.id === this.physics.groundedSurfaceId) ??
       this.lastLayout.floor;
-    const targetX = clamp(clientX, currentSurface.left, currentSurface.right);
+    const rawDx = clientX - this.physics.x;
+    const cappedX = this.physics.x + Math.sign(rawDx) * Math.min(Math.abs(rawDx), 145);
+    const targetX = clamp(cappedX, currentSurface.left, currentSurface.right);
     if (Math.abs(targetX - this.physics.x) < 36) return;
 
     this.cursorWiggleSamples = [];
@@ -376,7 +429,7 @@ export class PetBrain implements PropAIHost {
   }
 
   onHoverEnter(now: number): void {
-    if (this.physics.mode !== 'ground') return;
+    if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
     if (this.slot.activity === 'sleep' || this.slot.activity === 'angry' || this.slot.activity === 'sulk') {
       return;
     }
@@ -391,7 +444,7 @@ export class PetBrain implements PropAIHost {
   }
 
   onHoverMove(clientX: number, now: number, layout?: WorldLayout): void {
-    if (this.physics.mode !== 'ground') return;
+    if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
     if (this.slot.activity === 'angry' || this.slot.activity === 'swat-prop') return;
 
     if (this.lastStrokePos) {
@@ -443,7 +496,11 @@ export class PetBrain implements PropAIHost {
 
   onTap(now: number, layout?: WorldLayout): void {
     this.lastUserInteractionAt = now;
-    if (this.physics.mode !== 'ground') return;
+    if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
+    if (this.slot.activity === 'box-hide' && this.propAI.shelterPropUid !== null) {
+      this.propAI.popOutOfShelter(this, this.propAI.shelterPropUid, now);
+      return;
+    }
 
     if (this.slot.activity === 'sleep' || this.slot.activity === 'nod-off') {
       this.enter('startle', 650, now, { locked: true, priority: 3, force: true });
@@ -508,28 +565,49 @@ export class PetBrain implements PropAIHost {
     );
   }
 
+  onShelterPoke(propUid: number, now: number): boolean {
+    this.lastUserInteractionAt = now;
+    return this.propAI.popOutOfShelter(this, propUid, now);
+  }
+
   onDragStart(now: number): void {
     this.lastUserInteractionAt = now;
+    this.heldStartedAt = now;
+    this.heldSpeed = 0;
+    this.lastDragMoveAt = now;
     this.coyoteFallAt = null;
     this.pendingJump = null;
     this.pendingSaveFaceGroom = false;
+    this.pendingBehavior = null;
+    this.propSuppressUntil = 0;
+    this.suppressedPropUids.clear();
     this.physics.mode = 'held';
     this.physics.groundedSurfaceId = null;
     this.physics.vx = 0;
     this.physics.vy = 0;
     this.enter('held', Infinity, now, { locked: true, priority: 5, force: true });
-    this.physics.squash.impulse(3.1);
-    this.physics.squash.target = 1.12;
+    this.physics.squash.impulse(3.2);
+    // "Cats are liquid": droop into a long stretchy noodle when scruff-held!
+    this.physics.squash.target = 1.18 + this.species.temperament.laziness * 0.14;
     this.playSound('startle', 0.8);
     this.emitSpeciesEmote('startle', '#c4633e');
   }
 
-  onDragMove(vxPxPerSec: number): void {
-    this.physics.tilt.target = clamp(-vxPxPerSec * 0.032, -26, 26);
+  onDragMove(vxPxPerSec: number, vyPxPerSec = 0): void {
+    const now = performance.now();
+    this.lastDragMoveAt = now;
+    this.heldSpeed = Math.hypot(vxPxPerSec, vyPxPerSec);
+    // Pivot is at scruff (top): dragging right swings lower body left (+deg pendulum lag)
+    this.physics.tilt.target = clamp(vxPxPerSec * 0.046, -36, 36);
+    // Upward yank stretches longer; downward drop momentarily compresses (weightless liquid feel)
+    const baseStretch = 1.18 + this.species.temperament.laziness * 0.16;
+    const verticalDelta = clamp(-vyPxPerSec * 0.00028, -0.24, 0.22);
+    this.physics.squash.target = clamp(baseStretch + verticalDelta, 0.9, 1.44);
     if (Math.abs(vxPxPerSec) > 120) this.physics.facing = vxPxPerSec > 0 ? 1 : -1;
   }
 
   onDragEnd(vxPxPerSec: number, vyPxPerSec: number, now: number): void {
+    this.heldSpeed = 0;
     this.physics.squash.target = 1;
     this.physics.tilt.target = 0;
     this.physics.launchFreefall(clamp(vxPxPerSec, -950, 950), clamp(vyPxPerSec, -850, 850));
@@ -539,6 +617,7 @@ export class PetBrain implements PropAIHost {
   onFootingLost(now: number): void {
     if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
     this.pendingJump = null;
+    this.propAI.cancel();
     this.enter('startle', 260, now, { locked: true, priority: 4, force: true });
     this.physics.squash.impulse(2.4);
     this.playSound('startle');
@@ -603,6 +682,14 @@ export class PetBrain implements PropAIHost {
       return;
     }
 
+    if (this.pendingBehavior) {
+      const queued = this.pendingBehavior;
+      this.pendingBehavior = null;
+      if (now < queued.expiresAt && activeLayout && this.triggerBehavior(queued.id, activeLayout, now)) {
+        return;
+      }
+    }
+
     this.enter('idle-stand', 850, now, { priority: 1, force: true });
     this.nextDecisionAt = now + randomRange(1600, 3000);
   }
@@ -643,7 +730,7 @@ export class PetBrain implements PropAIHost {
     if (awayMs < 35000 || this.physics.mode !== 'ground') return;
     if (this.slot.activity === 'sleep') return;
     this.physics.squash.impulse(1.6);
-    if (this.species.temperament.aloofness < 0.4) {
+    if (this.species.temperament.aloofness < 0.4 || this.mood.affection >= 0.75) {
       this.physics.hop.impulse(-190);
     }
     this.emitSpeciesEmote('welcomeBack', '#588976');
@@ -658,9 +745,13 @@ export class PetBrain implements PropAIHost {
     }
 
     if (signal === 'typing') {
+      if (targetX != null) {
+        this.typingTargetX = targetX;
+        this.typingGazeUntil = now + 1500;
+      }
       if (this.isOnCooldown('typing', now)) return;
       this.setCooldown('typing', 650, now);
-      this.physics.squash.impulse(0.75);
+      this.physics.squash.impulse(1.05);
       return;
     }
 
@@ -694,17 +785,30 @@ export class PetBrain implements PropAIHost {
   }
 
   triggerBehavior(behaviorId: string, layout: WorldLayout, now: number): boolean {
-    if (this.physics.mode !== 'ground') return false;
     const spec = resolveSpeciesBehaviors(this.species).find(b => b.id === behaviorId);
     if (!spec) return false;
+    if (this.coyoteFallAt !== null) return false;
+    if (this.physics.mode === 'arc' || this.physics.mode === 'air') {
+      this.pendingBehavior = { id: behaviorId, expiresAt: now + 1800 };
+      return true;
+    }
+    if (this.physics.mode !== 'ground') return false;
+    this.pendingBehavior = null;
+    this.pendingJump = null;
+    this.pendingSaveFaceGroom = false;
+    this.propAI.cancel();
     const ctx = this.buildContext(0.016, now, layout);
     spec.enter(ctx);
     this.slot.behaviorSpec = spec;
+    if (behaviorId !== 'wander' && Number.isFinite(this.slot.until)) {
+      this.propSuppressUntil = this.slot.until;
+      this.suppressedPropUids = new Set(this.props.props.map(p => p.uid));
+    }
     return true;
   }
 
   commandWalk(layout: WorldLayout, now: number): void {
-    if (this.physics.mode !== 'ground') return;
+    if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
     const current = layout.allSurfaces.find(s => s.id === this.physics.groundedSurfaceId) ?? layout.floor;
     const others = layout.platforms.filter(s => s.id !== current.id);
     if (others.length > 0) {
@@ -717,7 +821,7 @@ export class PetBrain implements PropAIHost {
   }
 
   commandJump(layout: WorldLayout, now: number): void {
-    if (this.physics.mode !== 'ground') return;
+    if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
     const current = layout.allSurfaces.find(s => s.id === this.physics.groundedSurfaceId) ?? layout.floor;
     if (current.isViewportFloor && layout.platforms.length > 0) {
       const target = layout.platforms[layout.platforms.length - 1];
@@ -729,8 +833,8 @@ export class PetBrain implements PropAIHost {
   }
 
   commandSleep(now: number): void {
-    if (this.physics.mode !== 'ground') return;
-    this.enter('sleep', randomRange(9000, 15000), now, { priority: 2, force: true });
+    if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
+    this.enter('sleep', randomRange(16000, 26000), now, { priority: 2, force: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -740,19 +844,40 @@ export class PetBrain implements PropAIHost {
   step(dt: number, now: number, layout: WorldLayout): void {
     this.lastLayout = layout;
 
-    if (this.coyoteFallAt !== null && now >= this.coyoteFallAt) {
-      this.coyoteFallAt = null;
-      this.physics.launchFreefall(0, 75);
-      this.enter('fall', Infinity, now, { locked: false, priority: 4, force: true });
+    // Fluid dangle physics while held: gently elongate over time and relax pendulum when cursor pauses
+    if (this.physics.mode === 'held') {
+      const heldFor = Math.max(0, now - this.heldStartedAt);
+      const droopFactor = clamp(heldFor / 900, 0, 1);
+      const idleSinceMove = now - this.lastDragMoveAt;
+      if (idleSinceMove > 70) {
+        this.heldSpeed *= 0.85;
+        const liquidStretch = 1.16 + this.species.temperament.laziness * 0.16 + droopFactor * 0.1;
+        this.physics.squash.target = clamp(liquidStretch, 1.12, 1.38);
+        this.physics.tilt.target = Math.sin(now / 420) * 3.5;
+      }
+      return;
+    }
+
+    if (this.coyoteFallAt !== null) {
+      if (now >= this.coyoteFallAt) {
+        this.coyoteFallAt = null;
+        this.physics.launchFreefall(0, 75);
+        this.enter('fall', Infinity, now, { locked: false, priority: 4, force: true });
+      }
       return;
     }
 
     if (this.pendingJump && now >= this.pendingJump.triggerAt) {
       const { surface, x, pounce } = this.pendingJump;
       this.pendingJump = null;
-      const freshSurface = layout.allSurfaces.find(s => s.id === surface.id) ?? layout.floor;
-      this.physics.launchArcJump(freshSurface, x, pounce);
-      this.enter(pounce ? 'pounce-prop' : 'jump', 1200, now, { locked: true, priority: 3, force: true });
+      const freshSurface = layout.allSurfaces.find(s => s.id === surface.id);
+      if (!freshSurface) {
+        this.enter('idle-stand', 600, now, { priority: 1, force: true });
+        return;
+      }
+      this.particles.emitDust(this.physics.x, this.physics.y, pounce ? 0.95 : 0.65);
+      this.physics.launchArcJump(freshSurface, x, pounce, this.speed);
+      this.enter(pounce ? 'pounce-prop' : 'jump', 1400, now, { locked: true, priority: 3, force: true });
       return;
     }
 
@@ -807,7 +932,8 @@ export class PetBrain implements PropAIHost {
     }
 
     // 4. Prop pursuit / play / swat / eat delegated to PropAI
-    if (this.propAI.step(this, dt, now, layout)) return;
+    const suppressedUids = now < this.propSuppressUntil ? this.suppressedPropUids : undefined;
+    if (this.propAI.step(this, dt, now, layout, suppressedUids)) return;
 
     // 5. Active composable autonomous behavior
     if (this.slot.behaviorSpec?.step) {
@@ -838,7 +964,7 @@ export class PetBrain implements PropAIHost {
         return;
       }
       this.enter('rest', Infinity, now, { force: true });
-      this.nextDecisionAt = now + randomRange(2200, 4000);
+      this.nextDecisionAt = now + this.nextIdleDelay();
     }
 
     // 8. Pick next autonomous behavior from composable BehaviorSpecs
@@ -860,7 +986,7 @@ export class PetBrain implements PropAIHost {
       .filter(entry => entry.weight > 0);
 
     if (candidates.length === 0) {
-      this.nextDecisionAt = now + 3000;
+      this.nextDecisionAt = now + this.nextIdleDelay();
       return;
     }
 
@@ -877,14 +1003,15 @@ export class PetBrain implements PropAIHost {
 
     chosen.enter(ctx);
     this.slot.behaviorSpec = chosen;
-    this.nextDecisionAt = now + randomRange(2600, 5000);
+    this.nextDecisionAt = now + this.nextIdleDelay();
   }
 
   scheduleJump(targetSurface: PlatformSurface, targetX: number, now: number, pounce: boolean): void {
     this.physics.facing = targetX >= this.physics.x ? 1 : -1;
-    this.physics.squash.target = pounce ? 0.68 : 0.74;
-    this.enter('crouch-prop', 220, now, { locked: true, priority: 3, force: true });
-    this.pendingJump = { surface: targetSurface, x: targetX, triggerAt: now + 185, pounce };
+    this.physics.squash.target = pounce ? 0.72 : 0.78;
+    const windupMs = (pounce ? 380 : 250) / clamp(this.speed, 0.4, 2.4);
+    this.enter('crouch-prop', windupMs + 40, now, { locked: true, priority: 3, force: true });
+    this.pendingJump = { surface: targetSurface, x: targetX, triggerAt: now + windupMs, pounce };
   }
 
   private updateGaze(now: number): void {
@@ -918,7 +1045,27 @@ export class PetBrain implements PropAIHost {
       return;
     }
 
-    // 3. 移动、跳跃、舔毛、睡觉、翻肚皮等状态目视前方，不再像监控一样死盯鼠标
+    // 3. 只有宠物自己触发与鼠标相关的动作，或正在看用户打字时才转视线
+    if (now < this.typingGazeUntil && this.typingTargetX != null) {
+      const dx = this.typingTargetX - this.physics.x;
+      const worldDir = Math.abs(dx) < 18 ? 0 : Math.sign(dx);
+      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      return;
+    }
+
+    if (
+      (act === 'poke-cursor' ||
+        act === 'seek-attention' ||
+        (this.pendingCursorPounce && (act === 'crouch-prop' || act === 'pounce-prop'))) &&
+      this.pointerX != null
+    ) {
+      const dx = this.pointerX - this.physics.x;
+      const worldDir = Math.abs(dx) < 18 ? 0 : Math.sign(dx);
+      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      return;
+    }
+
+    // 4. 移动、跳跃、舔毛、睡觉、翻肚皮等状态目视前方
     if (
       this.physics.mode !== 'ground' ||
       act === 'wander' ||
@@ -932,8 +1079,13 @@ export class PetBrain implements PropAIHost {
       act === 'eat-prop' ||
       act === 'groom' ||
       act === 'stretch' ||
+      act === 'knead' ||
+      act === 'shake-off' ||
+      act === 'scratch-ear' ||
       act === 'sleep' ||
       act === 'nod-off' ||
+      act === 'sunbathe' ||
+      act === 'yawn' ||
       act === 'dizzy' ||
       act === 'belly-trap' ||
       act === 'tail-chase'
@@ -942,35 +1094,11 @@ export class PetBrain implements PropAIHost {
       return;
     }
 
-    // 4. 仅在鼠标靠近（260px 内）且最近刚动过（2.2s 内）时才看鼠标
-    const pointerIdleMs = now - this.lastPointerMoveAt;
-    if (this.pointerX != null && this.pointerY != null && pointerIdleMs < 2200) {
-      const dx = this.pointerX - this.physics.x;
-      const dy = this.pointerY - this.physics.y;
-      if (Math.hypot(dx, dy) < 260) {
-        const worldDir = Math.abs(dx) < 18 ? 0 : Math.sign(dx);
-        this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
-
-        // 仅在鼠标刚刚移动且靠近时才自然转头，避免静止时机械反复转身
-        if (
-          pointerIdleMs < 900 &&
-          (act === 'sit' || act === 'idle-stand' || act === 'seek-attention') &&
-          Math.abs(dy) < 180 &&
-          Math.abs(dx) > 64 &&
-          !this.isOnCooldown('turn', now)
-        ) {
-          this.physics.facing = dx > 0 ? 1 : -1;
-          this.setCooldown('turn', 2400, now);
-        }
-        return;
-      }
-    }
-
     // 5. 其余空闲时间偶尔自然左右张望，大部分时间目视前方
     if (now >= this.nextIdleGlanceAt) {
       const roll = Math.random();
-      this.idleGlanceDir = roll < 0.7 ? 0 : roll < 0.85 ? -1 : 1;
-      this.nextIdleGlanceAt = now + randomRange(2600, 5400);
+      this.idleGlanceDir = roll < 0.72 ? 0 : roll < 0.86 ? -1 : 1;
+      this.nextIdleGlanceAt = now + randomRange(2800, 5600);
     }
     this.lookOffset = this.idleGlanceDir;
   }
@@ -980,14 +1108,23 @@ export class PetBrain implements PropAIHost {
     const breath = Math.sin(now / 680) * 0.018;
 
     if (this.physics.mode === 'held') {
-      return { pose: Math.floor(now / 115) % 2 === 0 ? 'held1' : 'held2', breath: 0, shakeX: 0 };
+      // One-way scruff transition (never 2-frame ping-pong): brief initial surprise -> calm limp liquid hang
+      const heldFor = Math.max(0, now - this.heldStartedAt);
+      return {
+        pose: heldFor < 380 ? 'held1' : 'held2',
+        breath: Math.sin(now / 620) * 0.022,
+        shakeX: 0,
+      };
     }
     if (this.physics.mode === 'arc') {
-      return { pose: this.physics.isPouncing ? 'pounce' : 'jump', breath: 0, shakeX: 0 };
+      const t = this.physics.arcProgress;
+      const pose: PetPose =
+        t < 0.34 ? 'jump' : t < 0.86 ? (this.physics.isPouncing ? 'pounce' : 'jump') : 'land';
+      return { pose, breath: 0, shakeX: 0 };
     }
     if (this.physics.mode === 'air') {
       return {
-        pose: this.physics.vy > 160 ? (Math.floor(now / 95) % 2 === 0 ? 'held1' : 'held2') : 'jump',
+        pose: this.physics.vy > 180 ? 'land' : 'jump',
         breath: 0,
         shakeX: 0,
       };
@@ -995,9 +1132,9 @@ export class PetBrain implements PropAIHost {
 
     if (this.coyoteFallAt !== null) {
       return {
-        pose: Math.floor(now / 65) % 2 === 0 ? 'held1' : 'held2',
+        pose: 'alert',
         breath: 0,
-        shakeX: Math.sin(now / 16) * 2.0,
+        shakeX: Math.sin(now / 18) * 1.8,
       };
     }
 
@@ -1018,8 +1155,14 @@ export class PetBrain implements PropAIHost {
         return { pose: 'sleep', breath: Math.sin(now / 1050) * 0.042, shakeX: 0 };
       case 'purr':
         return { pose: 'happy', breath: Math.sin(now / 360) * 0.028, shakeX: 0 };
-      case 'belly-trap':
-        return { pose: 'belly', breath: Math.sin(now / 520) * 0.025, shakeX: 0 };
+      case 'belly-trap': {
+        const seq: readonly PetPose[] = ['belly', 'belly2', 'belly', 'belly3'];
+        return {
+          pose: seq[Math.floor(now / (560 / this.speed)) % seq.length],
+          breath: Math.sin(now / 620) * 0.025,
+          shakeX: 0,
+        };
+      }
       case 'boing':
       case 'happy-spin':
       case 'celebrate':
@@ -1036,36 +1179,64 @@ export class PetBrain implements PropAIHost {
         return { pose: 'dizzy', breath: 0, shakeX: Math.sin(now / 18) * 2.4 };
       case 'startle':
         return { pose: 'alert', breath: 0, shakeX: 0 };
-      case 'groom':
-        return { pose: 'groom', breath: Math.sin(now / 420) * 0.02, shakeX: 0 };
+      case 'groom': {
+        const seq: readonly PetPose[] = ['groom', 'groom2', 'groom3', 'groom2'];
+        return {
+          pose: seq[Math.floor(now / (360 / this.speed)) % seq.length],
+          breath: Math.sin(now / 420) * 0.02,
+          shakeX: 0,
+        };
+      }
       case 'stretch':
         return { pose: 'stretch', breath: 0, shakeX: 0 };
       case 'eat-prop':
         return { pose: Math.floor(now / 160) % 2 === 0 ? 'eat' : 'crouch', breath: 0, shakeX: 0 };
       case 'crouch-prop':
         if (now < this.propAI.teaseSwatUntil) return { pose: 'swat', breath: 0, shakeX: 0 };
-        return { pose: 'crouch', breath: 0, shakeX: Math.sin(now / 36) * 2.1 };
+        return { pose: 'crouch', breath: 0, shakeX: Math.sin(now / 46) * 1.5 };
       case 'bat-prop':
       case 'swat-prop':
         return { pose: 'swat', breath: 0, shakeX: 0 };
+      case 'push-prop': {
+        const elapsed = now - this.slot.startedAt;
+        const windupMs = 540 / this.speed;
+        if (elapsed < windupMs) {
+          return { pose: 'sit', breath: Math.sin(now / 520) * 0.015, shakeX: 0 };
+        }
+        return { pose: 'swat', breath: 0, shakeX: 0 };
+      }
+      case 'box-hide': {
+        const elapsed = now - this.slot.startedAt;
+        const cycle = (elapsed % (2600 / this.speed)) / (2600 / this.speed);
+        // Duck gently inside, then pop ears & eyes up to peek around
+        const bob = cycle < 0.3 ? -0.1 : Math.sin(now / 540) * 0.025;
+        return { pose: 'boxPeek', breath: bob, shakeX: cycle > 0.45 && cycle < 0.65 ? Math.sin(now / 90) * 0.9 : 0 };
+      }
       case 'fetch-prop':
       case 'wander':
       case 'chase-prop': {
         if (act === 'chase-prop' && this.propAI.approach === 'bipedal') {
-          return { pose: Math.floor(now / 80) % 2 === 0 ? 'bipedal1' : 'bipedal2', breath: 0, shakeX: 0 };
+          return { pose: Math.floor(now / (80 / this.speed)) % 2 === 0 ? 'bipedal1' : 'bipedal2', breath: 0, shakeX: 0 };
         }
-        const stepMs = act === 'chase-prop' ? 72 : act === 'fetch-prop' ? 82 : 105;
-        const walkPoses: readonly PetPose[] = ['walk1', 'walk2', 'walk3', 'walk4'];
-        return { pose: walkPoses[Math.floor(now / stepMs) % 4], breath: 0, shakeX: 0 };
+        const baseStepMs = act === 'chase-prop' ? 56 : act === 'fetch-prop' ? 68 : 108;
+        const stepMs = baseStepMs / this.speed;
+        const walkPoses: readonly PetPose[] = ['walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6'];
+        return { pose: walkPoses[Math.floor(now / stepMs) % walkPoses.length], breath: 0, shakeX: 0 };
       }
       case 'sit':
-      case 'seek-attention':
-        return { pose: now < this.blinkUntil ? 'blink' : 'sit', breath, shakeX: 0 };
+      case 'seek-attention': {
+        if (now < this.blinkUntil) return { pose: 'blink', breath, shakeX: 0 };
+        const sway = now % 2800 < 560;
+        return { pose: sway ? 'sitSway' : 'sit', breath, shakeX: 0 };
+      }
       case 'idle-stand':
         return { pose: now < this.blinkUntil ? 'blink' : 'stand', breath, shakeX: 0 };
       case 'rest':
-      default:
-        return { pose: now < this.blinkUntil ? 'dozy' : 'loaf', breath, shakeX: 0 };
+      default: {
+        if (now < this.blinkUntil) return { pose: 'dozy', breath, shakeX: 0 };
+        const sway = now % 3400 < 620;
+        return { pose: sway ? 'loafSway' : 'loaf', breath, shakeX: 0 };
+      }
     }
   }
 
@@ -1076,21 +1247,17 @@ export class PetBrain implements PropAIHost {
   }
 
   adjustAffection(delta: number): void {
-    this.mood.affection = clamp(this.mood.affection + delta, 0, 1);
-    try {
-      localStorage.setItem(MOOD_STORAGE_KEY, this.mood.affection.toFixed(2));
-    } catch {
-      // Ignore storage errors
+    const prev = this.mood.affection;
+    const next = clamp(prev + delta, 0, 1);
+    this.mood.affection = next;
+    if (delta > 0) {
+      if (prev < 0.45 && next >= 0.45) {
+        this.physics.hop.impulse(-160);
+        this.particles.emitEmote(this.physics.x, this.physics.y - 68, '亲近 +1 ♥', '#e8645a');
+      } else if (prev < 0.75 && next >= 0.75) {
+        this.physics.hop.impulse(-210);
+        this.particles.emitEmote(this.physics.x, this.physics.y - 68, '♥♥♥', '#e8645a');
+      }
     }
-  }
-
-  private loadAffection(): number {
-    try {
-      const saved = Number(localStorage.getItem(MOOD_STORAGE_KEY));
-      if (Number.isFinite(saved) && saved >= 0 && saved <= 1) return saved;
-    } catch {
-      // Ignore storage errors
-    }
-    return 0.35;
   }
 }

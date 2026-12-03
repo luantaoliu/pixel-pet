@@ -125,18 +125,24 @@ export class PetPhysics {
     return this.mode === 'arc' && !!this.arc?.pounce;
   }
 
+  get arcProgress(): number {
+    if (this.mode !== 'arc' || !this.arc || this.arc.duration <= 0) return 0;
+    return clamp(this.arc.elapsed / this.arc.duration, 0, 1);
+  }
+
   /** Starts a guaranteed parabolic arc jump onto a target surface (up, down, or predatory pounce). */
-  launchArcJump(targetSurface: PlatformSurface, targetX: number, pounce = false): void {
+  launchArcJump(targetSurface: PlatformSurface, targetX: number, pounce = false, speed = 1): void {
     const endX = clamp(targetX, targetSurface.left, targetSurface.right);
     const dx = endX - this.x;
     const dy = targetSurface.y - this.y;
     const dist = Math.hypot(dx, dy);
-    const duration = pounce
-      ? clamp(0.32 + dist / 1400, 0.3, 0.52)
-      : clamp(0.38 + dist / 1200, 0.38, 0.68);
+    const pace = clamp(speed, 0.4, 2.4);
+    const duration = (pounce
+      ? clamp(0.42 + dist / 760, 0.42, 0.64)
+      : clamp(0.5 + dist / 860, 0.5, 0.86)) / pace;
     const peakHeight = pounce
-      ? clamp(Math.max(38, dist * 0.24), 38, 95)
-      : clamp(Math.max(46, Math.abs(dy) * 0.35 + 36), 46, 150);
+      ? clamp(24 + dist * 0.16, 24, 52)
+      : clamp(Math.max(42, Math.abs(dy) * 0.3 + 32), 42, 125);
 
     if (Math.abs(dx) > 4) {
       this.facing = dx > 0 ? 1 : -1;
@@ -158,9 +164,9 @@ export class PetPhysics {
       targetSurfaceId: targetSurface.id,
       pounce,
     };
-    this.squash.value = pounce ? 1.32 : 1.26;
+    this.squash.value = pounce ? 1.24 : 1.2;
     this.squash.target = 1;
-    this.squash.impulse(-0.6);
+    this.squash.impulse(-0.55);
   }
 
   /** Moves horizontally while grounded on the current surface. Returns true if reached boundary. */
@@ -198,20 +204,29 @@ export class PetPhysics {
     if (this.mode === 'arc' && this.arc) {
       this.arc.elapsed += dt;
       const t = Math.min(1, this.arc.elapsed / this.arc.duration);
-      const easeX = t * (2 - t) * 0.25 + t * 0.75; // slight ease-out on horizontal travel
+      const easeX = 1 - Math.pow(1 - t, 1.45); // snappy launch, smooth landing settle
       const baseX = this.arc.startX + (this.arc.endX - this.arc.startX) * easeX;
       const baseY = this.arc.startY + (this.arc.endY - this.arc.startY) * t;
       const arcOffset = Math.sin(Math.PI * t) * this.arc.peakHeight;
       this.x = clamp(baseX, layout.minX, layout.maxX);
       this.y = Math.max(layout.minY, baseY - arcOffset);
-      this.tilt.target = clamp((this.arc.endX - this.arc.startX) * 0.03 * (1 - 2 * t), -14, 14);
+      // Nose lifts UP on takeoff, levels at apex, dips gently into dive/landing
+      const tiltAmp = this.arc.pounce ? 11 : 9;
+      this.tilt.target = -this.facing * Math.cos(Math.PI * t) * tiltAmp;
 
       if (t >= 1) {
-        const target = layout.allSurfaces.find(s => s.id === this.arc!.targetSurfaceId) ?? layout.floor;
-        const dropHeight = Math.max(0, target.y - this.lastGroundedY);
-        this.perch(target, this.arc.endX);
-        this.applyLandingSquash(420);
-        landing = { surface: target, impactSpeed: 420, dropHeight, final: true };
+        const wasPounce = this.arc.pounce;
+        const target = layout.allSurfaces.find(s => s.id === this.arc!.targetSurfaceId);
+        if (!target) {
+          // Target platform disappeared mid-jump: fall naturally with gravity instead of teleporting to floor!
+          this.launchFreefall(0, 60);
+        } else {
+          const dropHeight = Math.max(0, target.y - this.lastGroundedY);
+          this.perch(target, this.arc.endX);
+          const impactSpeed = wasPounce ? 360 : 320;
+          this.applyLandingSquash(impactSpeed);
+          landing = { surface: target, impactSpeed, dropHeight, final: true };
+        }
       }
     } else if (this.mode === 'air') {
       const prevY = this.y;

@@ -98,49 +98,72 @@
 
 .pp-menu {
   position: fixed;
-  width: 188px;
-  padding: 9px;
-  border: 1px solid rgba(78, 53, 44, 0.16);
-  border-radius: 12px;
-  background: rgba(255, 254, 250, 0.97);
-  box-shadow: 0 12px 32px rgba(24, 42, 34, 0.16);
-  backdrop-filter: blur(8px);
+  width: 196px;
+  padding: 10px;
+  border: 2px solid #2c4338;
+  border-radius: 10px;
+  background: #fffdf6;
+  box-shadow: 0 4px 0 #c2cdb8, 0 12px 28px rgba(24, 42, 34, 0.14);
   pointer-events: auto;
   font: 12px/1.4 "PingFang SC", system-ui, sans-serif;
-  color: #2c3a33;
+  color: #22352c;
+}
+
+.pp-profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .pp-profile strong {
   display: block;
   padding: 0 2px;
   font-size: 13px;
-  color: #263831;
+  color: #22352c;
+}
+
+.pp-hearts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.pp-heart {
+  display: block;
+  image-rendering: pixelated;
 }
 
 .pp-menu-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 5px;
+  gap: 6px;
 }
 
 .pp-menu-sep {
-  height: 1px;
-  margin: 7px 0;
-  background: rgba(78, 53, 44, 0.1);
+  height: 2px;
+  margin: 8px 0;
+  background: #e7eee2;
 }
 
 .pp-menu-btn {
   padding: 5px 7px;
-  border: 1px solid rgba(78, 53, 44, 0.14);
+  border: 2px solid #2c4338;
   border-radius: 7px;
   background: #ffffff;
-  color: #2f4239;
-  font: inherit;
+  color: #22352c;
+  font: 600 12px/1.2 inherit;
+  box-shadow: 0 2px 0 #c2cdb8;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: transform 80ms ease, box-shadow 80ms ease, background-color 120ms ease;
 }
 
 .pp-menu-btn:hover {
   background: #eff4ee;
-  border-color: #7ca48e;
+}
+
+.pp-menu-btn:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 #c2cdb8;
 }

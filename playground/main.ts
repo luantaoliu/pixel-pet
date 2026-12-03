@@ -1,58 +1,36 @@
 import './style.css';
 import { catSkins, createPet, type PetController } from '../src/index';
+import { getAffectionHearts, renderPixelHeartsMarkup } from '../src/render/pixel-hearts';
 // 暂先优先打磨小猫，小狗保留在源码中待后续开放
 // import { dog, dogSkins } from '../src/species/dog';
 
-type SpeciesKey = 'cat'; // | 'dog'
-
-const activityLabels: Record<string, string> = {
-  rest: '趴着',
-  'idle-stand': '张望',
-  sit: '发呆',
-  'nod-off': '打盹',
-  sleep: '呼呼睡',
-  wander: '散步',
-  jump: '跳跃',
-  fall: '下落',
-  held: '悬空蹬腿',
-  boing: '打招呼',
-  celebrate: '庆祝',
-  'happy-spin': '转圈',
-  purr: '呼噜',
-  'belly-trap': '翻肚皮',
-  angry: '炸毛',
-  sulk: '生闷气',
-  startle: '吓一跳',
-  dizzy: '摔懵',
-  bonk: '被砸头',
-  groom: '舔爪',
-  stretch: '伸懒腰',
-  zoomies: '跑酷',
-  'phantom-hunt': '抓虫',
-  'ledge-peek': '探头',
-  'poke-cursor': '戳光标',
-  'tail-chase': '追尾巴',
-  'peer-greet': '双宠互动',
-  'seek-attention': '求关注',
-  'chase-prop': '追道具',
-  'pounce-prop': '飞扑',
-  'crouch-prop': '蓄力',
-  'bat-prop': '轻拨',
-  'swat-prop': '拍飞',
-  'fetch-prop': '叼球',
-  'eat-prop': '啃鱼干',
-};
-
-let selectedSpecies: SpeciesKey = 'cat';
 let selectedSkin = 'tuxedo';
 let soundEnabled = true;
-let multiPet = false;
 let leftShelfEnabled = true;
 let rightShelfEnabled = true;
 let codeOpen = false;
 
+const preferencesKey = 'pixel-pet:playground:preferences';
+try {
+  const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? 'null');
+  if (saved && Object.values(catSkins).some(skin => skin.id === saved.skin)) selectedSkin = saved.skin;
+  if (typeof saved?.sound === 'boolean') soundEnabled = saved.sound;
+  if (typeof saved?.leftShelf === 'boolean') leftShelfEnabled = saved.leftShelf;
+  if (typeof saved?.rightShelf === 'boolean') rightShelfEnabled = saved.rightShelf;
+} catch { /* The playground also runs without local storage. */ }
+
+function savePreferences(): void {
+  try {
+    localStorage.setItem(preferencesKey, JSON.stringify({
+      skin: selectedSkin,
+      sound: soundEnabled,
+      leftShelf: leftShelfEnabled,
+      rightShelf: rightShelfEnabled,
+    }));
+  } catch { /* Storage is optional. */ }
+}
+
 let primaryPet: PetController | null = null;
-let companionPet: PetController | null = null;
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -63,7 +41,8 @@ app.innerHTML = `
         <span class="pg-ver">v0.1.2</span>
         <div class="pg-live" aria-live="polite">
           <span class="pg-dot"></span>
-          <span id="status-text">奶牛猫 · 就绪</span>
+          <span id="status-text">奶牛猫</span>
+          <span class="pp-hearts pg-hearts" id="status-hearts"></span>
         </div>
       </div>
 
@@ -93,7 +72,6 @@ app.innerHTML = `
         <div class="pg-segment" id="species-row"></div>
         <div class="pg-swatches" id="skin-pills"></div>
         <div class="pg-switches">
-          <button type="button" class="pg-switch" id="toggle-multi" aria-pressed="false">双宠</button>
           <button type="button" class="pg-switch is-on" id="toggle-sound" aria-pressed="true">音效</button>
         </div>
       </div>
@@ -103,13 +81,40 @@ app.innerHTML = `
         <button type="button" class="pg-slot" data-prop="yarn"><span class="pg-ico">🧶</span><span>毛线球</span></button>
         <button type="button" class="pg-slot" data-prop="paper"><span class="pg-ico">📄</span><span>纸团</span></button>
         <button type="button" class="pg-slot" data-prop="fish"><span class="pg-ico">🐟</span><span>小鱼干</span></button>
+        <button type="button" class="pg-slot" data-prop="box"><span class="pg-ico">📦</span><span>纸箱</span></button>
+        <button type="button" class="pg-slot" data-prop="cup"><span class="pg-ico">🥛</span><span>水杯</span></button>
         <button type="button" class="pg-slot" id="btn-celebrate"><span class="pg-ico">🎉</span><span>庆祝</span></button>
         <button type="button" class="pg-slot" id="btn-signature"><span class="pg-ico">⚡</span><span id="signature-label">跑酷</span></button>
       </div>
 
+      <div class="pg-behaviors">
+        <span class="pg-behaviors-label">动作</span>
+        <button type="button" class="pg-act-btn" data-behavior="knead">踩奶</button>
+        <button type="button" class="pg-act-btn" data-behavior="shake-off">甩毛</button>
+        <button type="button" class="pg-act-btn" data-behavior="scratch-ear">挠耳</button>
+        <button type="button" class="pg-act-btn" data-behavior="groom">洗脸</button>
+        <button type="button" class="pg-act-btn" data-behavior="belly-trap">翻肚皮</button>
+        <button type="button" class="pg-act-btn" data-behavior="stretch">伸懒腰</button>
+        <button type="button" class="pg-act-btn" data-behavior="yawn">打哈欠</button>
+        <button type="button" class="pg-act-btn" data-behavior="sunbathe">晒猫饼</button>
+        <button type="button" class="pg-act-btn" data-behavior="nod-off">打盹</button>
+      </div>
+
       <div class="pg-foot">
-        <input class="pg-input" type="text" placeholder="打字看宠物反应…" />
-        <span class="pg-hint">撸背 · 拎起甩 · 晃鼠标逗扑 · 右键菜单</span>
+        <div class="pg-smooth-input" id="smooth-input">
+          <div class="pg-input-clip" id="smooth-clip">
+            <input
+              id="smooth-field"
+              class="pg-input-field"
+              type="text"
+              autocomplete="off"
+              placeholder="打字看宠物反应…"
+            />
+            <span class="pg-input-mirror" id="smooth-mirror" aria-hidden="true"></span>
+            <span class="pg-animated-caret" id="smooth-caret" aria-hidden="true"></span>
+          </div>
+          <button type="button" class="pg-clear-input is-empty" id="smooth-clear" aria-label="清空输入">×</button>
+        </div>
       </div>
     </main>
 
@@ -124,6 +129,8 @@ app.innerHTML = `
 `;
 
 const statusTextEl = document.getElementById('status-text')!;
+const statusHeartsEl = document.getElementById('status-hearts')!;
+let lastRenderedHearts = -1;
 const speciesRowEl = document.getElementById('species-row')!;
 const skinPillsEl = document.getElementById('skin-pills')!;
 const liveCodeEl = document.getElementById('live-code')!;
@@ -133,20 +140,82 @@ const leftShelfEl = document.getElementById('shelf-left')!;
 const rightShelfEl = document.getElementById('shelf-right')!;
 const toggleLeftShelfBtn = document.getElementById('toggle-left-shelf')!;
 const toggleRightShelfBtn = document.getElementById('toggle-right-shelf')!;
-const toggleMultiBtn = document.getElementById('toggle-multi')!;
 const toggleSoundBtn = document.getElementById('toggle-sound')!;
 const codeDrawerEl = document.getElementById('code-drawer')!;
 const toggleCodeBtn = document.getElementById('toggle-code')!;
 
+// Smooth animated caret input (ported from jiawei-admin smooth-input, 100ms spring caret)
+(() => {
+  const root = document.getElementById('smooth-input')!;
+  const clip = document.getElementById('smooth-clip')!;
+  const field = document.getElementById('smooth-field') as HTMLInputElement;
+  const mirror = document.getElementById('smooth-mirror')!;
+  const caret = document.getElementById('smooth-caret')!;
+  const clearBtn = document.getElementById('smooth-clear')!;
+
+  let composing = false;
+  let blinkTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const syncEmpty = () => {
+    clearBtn.classList.toggle('is-empty', !field.value);
+  };
+
+  const placeCaret = () => {
+    const offset = field.selectionEnd;
+    if (document.activeElement !== field || composing || offset === null || offset !== field.selectionStart) {
+      root.classList.remove('is-active');
+      return;
+    }
+    mirror.textContent = field.value.slice(0, offset);
+    const position = mirror.offsetLeft + mirror.getBoundingClientRect().width - field.scrollLeft;
+    const rightEdge = clip.clientWidth - caret.offsetWidth - 1;
+    const dpr = window.devicePixelRatio || 1;
+    const x = Math.max(1, Math.min(rightEdge, Math.round(position * dpr) / dpr));
+    caret.style.transform = `translate3d(${x}px, 0px, 0px)`;
+    root.classList.add('is-active');
+  };
+
+  const resetBlink = () => {
+    root.classList.add('is-typing');
+    if (blinkTimer) clearTimeout(blinkTimer);
+    blinkTimer = setTimeout(() => root.classList.remove('is-typing'), 400);
+  };
+
+  const edited = () => {
+    syncEmpty();
+    resetBlink();
+    placeCaret();
+  };
+
+  field.addEventListener('focus', edited);
+  field.addEventListener('blur', () => root.classList.remove('is-active'));
+  field.addEventListener('input', edited);
+  field.addEventListener('click', edited);
+  field.addEventListener('keyup', edited);
+  field.addEventListener('select', placeCaret);
+  field.addEventListener('scroll', placeCaret);
+  document.addEventListener('selectionchange', () => {
+    if (document.activeElement === field) placeCaret();
+  });
+  field.addEventListener('compositionstart', () => {
+    composing = true;
+    root.classList.remove('is-active');
+  });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    edited();
+  });
+
+  clearBtn.addEventListener('click', () => {
+    field.value = '';
+    field.focus();
+    edited();
+  });
+
+  new ResizeObserver(placeCaret).observe(clip);
+})();
+
 function buildSnippet(): string {
-  if (multiPet) {
-    const secondSkin = selectedSkin === 'tuxedo' ? 'orange' : 'tuxedo';
-    return `import { createPet } from 'pixel-pet';
-
-createPet({ species: 'cat', skin: '${selectedSkin}', sound: ${soundEnabled} });
-createPet({ species: 'cat', skin: '${secondSkin}', sound: ${soundEnabled} });`;
-  }
-
   return `import { createPet } from 'pixel-pet';
 
 createPet({ species: 'cat', skin: '${selectedSkin}'${soundEnabled ? ', sound: true' : ''} });`;
@@ -154,21 +223,14 @@ createPet({ species: 'cat', skin: '${selectedSkin}'${soundEnabled ? ', sound: tr
 
 function renderSpeciesAndSkins(): void {
   speciesRowEl.innerHTML = '';
-  const options: Array<{ id: SpeciesKey; label: string }> = [
-    { id: 'cat', label: '🐱 小猫' },
-    // { id: 'dog', label: '🐶 小狗' },
-  ];
-  for (const sp of options) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `pg-seg-btn${selectedSpecies === sp.id ? ' is-active' : ''}`;
-    btn.textContent = sp.label;
-    speciesRowEl.appendChild(btn);
-  }
+  const btnCat = document.createElement('button');
+  btnCat.type = 'button';
+  btnCat.className = 'pg-seg-btn is-active';
+  btnCat.textContent = '🐱 小猫';
+  speciesRowEl.appendChild(btnCat);
 
   skinPillsEl.innerHTML = '';
-  const skins = catSkins;
-  for (const sk of Object.values(skins)) {
+  for (const sk of Object.values(catSkins)) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `pg-swatch-btn${selectedSkin === sk.id ? ' is-active' : ''}`;
@@ -178,7 +240,7 @@ function renderSpeciesAndSkins(): void {
     btn.addEventListener('click', () => {
       selectedSkin = sk.id;
       primaryPet?.setSkin(sk.id);
-      syncCompanion();
+      savePreferences();
       renderSpeciesAndSkins();
     });
     skinPillsEl.appendChild(btn);
@@ -188,25 +250,18 @@ function renderSpeciesAndSkins(): void {
   liveCodeEl.textContent = buildSnippet();
 }
 
-function syncCompanion(): void {
-  if (!multiPet) {
-    companionPet?.destroy();
-    companionPet = null;
-    return;
-  }
-  const companionSkin = selectedSkin === 'tuxedo' ? 'orange' : 'tuxedo';
-  if (!companionPet) {
-    companionPet = createPet({
-      species: 'cat',
-      skin: companionSkin,
-      sound: soundEnabled,
-      propDrop: { enabled: false },
-    });
-  } else {
-    companionPet.setSpecies('cat', companionSkin);
-    companionPet.setSound(soundEnabled);
-  }
+function renderShelf(element: HTMLElement, button: HTMLElement, label: string, enabled: boolean): void {
+  if (enabled) element.dataset.petPlatform = label;
+  else element.removeAttribute('data-pet-platform');
+  element.classList.toggle('is-off', !enabled);
+  button.textContent = enabled ? '×' : '+';
 }
+
+// Restore the room before the pet looks up its saved perch.
+renderShelf(leftShelfEl, toggleLeftShelfBtn, '左搁板', leftShelfEnabled);
+renderShelf(rightShelfEl, toggleRightShelfBtn, '右搁板', rightShelfEnabled);
+toggleSoundBtn.classList.toggle('is-on', soundEnabled);
+toggleSoundBtn.setAttribute('aria-pressed', String(soundEnabled));
 
 primaryPet = createPet({
   petId: 'playground-cat',
@@ -223,9 +278,15 @@ document.querySelectorAll<HTMLButtonElement>('[data-prop]').forEach(btn => {
   btn.addEventListener('click', () => primaryPet?.dropProp(btn.dataset.prop));
 });
 
+document.querySelectorAll<HTMLButtonElement>('[data-behavior]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const id = btn.dataset.behavior;
+    if (id) primaryPet?.triggerBehavior(id);
+  });
+});
+
 document.getElementById('btn-celebrate')!.addEventListener('click', () => {
   primaryPet?.react('celebrate');
-  companionPet?.react('celebrate');
 });
 
 btnSignatureEl.addEventListener('click', () => {
@@ -234,41 +295,23 @@ btnSignatureEl.addEventListener('click', () => {
 
 toggleSoundBtn.addEventListener('click', () => {
   soundEnabled = !soundEnabled;
+  savePreferences();
   toggleSoundBtn.classList.toggle('is-on', soundEnabled);
   toggleSoundBtn.setAttribute('aria-pressed', String(soundEnabled));
   primaryPet?.setSound(soundEnabled);
-  companionPet?.setSound(soundEnabled);
-  liveCodeEl.textContent = buildSnippet();
-});
-
-toggleMultiBtn.addEventListener('click', () => {
-  multiPet = !multiPet;
-  toggleMultiBtn.classList.toggle('is-on', multiPet);
-  toggleMultiBtn.setAttribute('aria-pressed', String(multiPet));
-  syncCompanion();
   liveCodeEl.textContent = buildSnippet();
 });
 
 toggleLeftShelfBtn.addEventListener('click', () => {
   leftShelfEnabled = !leftShelfEnabled;
-  if (leftShelfEnabled) {
-    leftShelfEl.setAttribute('data-pet-platform', '左搁板');
-  } else {
-    leftShelfEl.removeAttribute('data-pet-platform');
-  }
-  leftShelfEl.classList.toggle('is-off', !leftShelfEnabled);
-  toggleLeftShelfBtn.textContent = leftShelfEnabled ? '×' : '+';
+  renderShelf(leftShelfEl, toggleLeftShelfBtn, '左搁板', leftShelfEnabled);
+  savePreferences();
 });
 
 toggleRightShelfBtn.addEventListener('click', () => {
   rightShelfEnabled = !rightShelfEnabled;
-  if (rightShelfEnabled) {
-    rightShelfEl.setAttribute('data-pet-platform', '右搁板');
-  } else {
-    rightShelfEl.removeAttribute('data-pet-platform');
-  }
-  rightShelfEl.classList.toggle('is-off', !rightShelfEnabled);
-  toggleRightShelfBtn.textContent = rightShelfEnabled ? '×' : '+';
+  renderShelf(rightShelfEl, toggleRightShelfBtn, '右搁板', rightShelfEnabled);
+  savePreferences();
 });
 
 toggleCodeBtn.addEventListener('click', () => {
@@ -303,9 +346,13 @@ document.getElementById('copy-code')!.addEventListener('click', async () => {
 setInterval(() => {
   const s = primaryPet?.getState();
   if (!s) return;
-  const act = activityLabels[s.activity] ?? s.activity;
   if (s.propScores) {
     statusTextEl.title = `精力 ${Math.round(s.mood.energy * 100)}% · 玩道具 ${s.propScores.play.toFixed(2)} / 自由活动 ${s.propScores.leave.toFixed(2)}`;
   }
-  statusTextEl.textContent = `${s.skinName} · ${act}`;
+  statusTextEl.textContent = s.skinName;
+  const heartCount = getAffectionHearts(s.mood.affection);
+  if (heartCount !== lastRenderedHearts) {
+    lastRenderedHearts = heartCount;
+    statusHeartsEl.innerHTML = renderPixelHeartsMarkup(s.mood.affection);
+  }
 }, 240);

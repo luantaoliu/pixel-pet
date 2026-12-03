@@ -310,12 +310,12 @@ function buildDogSkin(id: string, name: string, palette: PetPalette, pupilColor 
     alert: makeDogStand({ headGrid: head.alert, headY: 4, tail: DOG_TAILS.sway, tailY: 3 }),
     happy: makeDogStand({ headGrid: head.happy, bodyY: 8, headY: 4, tail: DOG_TAILS.sway, tailY: 3 }),
 
-    // Forward-correct bouncy stubby-leg Dog trot (panting smile + wagging nub tail!)
+    // Smooth 6-frame stubby-leg Dog trot (panting smile + wagging nub tail!)
     walk1: makeDogStand({
       headGrid: head.pant,
       frontNear: STUB_FWD,
       fnDx: -1,
-      backFar: STUB_FWD,
+      backFar: STUB_LIFT,
       bfDx: -1,
       frontFar: STUB_BACK,
       backNear: STUB_BACK,
@@ -325,29 +325,53 @@ function buildDogSkin(id: string, name: string, palette: PetPalette, pupilColor 
       headGrid: head.pant,
       bodyY: 8,
       headY: 4,
+      frontNear: STUB_STAND,
       frontFar: STUB_LIFT,
       backNear: STUB_LIFT,
-      tail: DOG_TAILS.sway,
+      backFar: STUB_FWD,
+      bfDx: -1,
+      tail: DOG_TAILS.up,
       tailY: 3,
     }),
     walk3: makeDogStand({
       headGrid: head.pant,
       frontNear: STUB_BACK,
-      backFar: STUB_BACK,
       frontFar: STUB_FWD,
       ffDx: -1,
-      backNear: STUB_FWD,
+      backNear: STUB_LIFT,
       bnDx: -1,
+      backFar: STUB_STAND,
       tail: DOG_TAILS.sway,
     }),
     walk4: makeDogStand({
       headGrid: head.pant,
+      frontNear: STUB_BACK,
+      frontFar: STUB_STAND,
+      backNear: STUB_FWD,
+      bnDx: -1,
+      backFar: STUB_BACK,
+      tail: DOG_TAILS.sway,
+    }),
+    walk5: makeDogStand({
+      headGrid: head.pant,
       bodyY: 8,
       headY: 4,
       frontNear: STUB_LIFT,
+      frontFar: STUB_BACK,
+      backNear: STUB_STAND,
       backFar: STUB_LIFT,
-      tail: DOG_TAILS.up,
+      tail: DOG_TAILS.sway,
       tailY: 3,
+    }),
+    walk6: makeDogStand({
+      headGrid: head.pant,
+      frontNear: STUB_LIFT,
+      fnDx: -1,
+      frontFar: STUB_LIFT,
+      backNear: STUB_BACK,
+      backFar: STUB_FWD,
+      bfDx: -1,
+      tail: DOG_TAILS.up,
     }),
 
     // Signature Dog Sploot! Hind drumsticks kicked flat behind the fluffy peach butt
@@ -494,7 +518,9 @@ function buildDogSkin(id: string, name: string, palette: PetPalette, pupilColor 
     walk1: shiftDogAnchors(head.eyeAnchors, 2, 5),
     walk2: shiftDogAnchors(head.eyeAnchors, 2, 4),
     walk3: shiftDogAnchors(head.eyeAnchors, 2, 5),
-    walk4: shiftDogAnchors(head.eyeAnchors, 2, 4),
+    walk4: shiftDogAnchors(head.eyeAnchors, 2, 5),
+    walk5: shiftDogAnchors(head.eyeAnchors, 2, 4),
+    walk6: shiftDogAnchors(head.eyeAnchors, 2, 5),
     loaf: shiftDogAnchors(head.eyeAnchors, 1, 8),
     crouch: shiftDogAnchors(head.eyeAnchors, 1, 8),
     pounce: shiftDogAnchors(head.eyeAnchors, 0, 5),
@@ -657,7 +683,7 @@ export const dog: PetSpeciesDefinition = definePet({
     // Dogs don't do the cat phantom-bug stare; they chase their own nub tail instead!
     disable: ['phantom-hunt'],
     extra: [tailChaseBehavior],
-    propApproaches: ['sprint', 'pounce', 'bipedal'],
+    propApproaches: ['sprint', 'pounce'],
     hooks: {
       // Unique dog interaction #1: 3 rapid taps trigger excited happy-spin instead of annoyance!
       onTap(ctx, recentTapCount) {

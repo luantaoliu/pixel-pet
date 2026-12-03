@@ -34,6 +34,10 @@ export {
   wanderBehavior,
   stretchBehavior,
   groomBehavior,
+  shakeOffBehavior,
+  scratchEarBehavior,
+  yawnBehavior,
+  sunbatheBehavior,
   seekAttentionBehavior,
   sitBehavior,
   restBehavior,
@@ -71,15 +75,14 @@ export {
 } from './render/pixel-composer';
 export type { PixelLayer, CompiledSpeciesSprites } from './render/pixel-composer';
 
-// Default Cat species & 8 built-in cat skins
-export { catSpecies } from './species/cat';
+// Default Cat species & 7 built-in cat skins
+export { catSpecies, kneadBehavior } from './species/cat';
 export {
   catSkins,
   tuxedoCatSkin,
   orangeCatSkin,
   calicoCatSkin,
   siameseSealSkin,
-  siameseBlueSkin,
   blackCatSkin,
   silverCatSkin,
   ragdollCatSkin,
@@ -92,6 +95,8 @@ export {
   yarnBallProp,
   paperBallProp,
   driedFishProp,
+  cardboardBoxProp,
+  waterCupProp,
   builtinProps,
 } from './props/builtins';
 

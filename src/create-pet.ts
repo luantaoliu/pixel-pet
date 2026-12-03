@@ -4,6 +4,7 @@ import { PetBrain } from './core/brain';
 import { ParticleSystem } from './core/particle-system';
 import { globalPetHub, PetHub } from './core/pet-hub';
 import { PetPhysics } from './core/physics';
+import { capturePosition, restorePosition, type PetPosition } from './core/pet-position';
 import { PlatformRegistry } from './core/platform-registry';
 import { PropManager, type ActiveProp } from './core/prop-manager';
 import { SoundEngine } from './core/sound';
@@ -15,6 +16,7 @@ import {
   prerenderGrid,
   type CompiledSpeciesSprites,
 } from './render/pixel-composer';
+import { renderPixelHeartsMarkup } from './render/pixel-hearts';
 import {
   listSkinsForSpecies,
   resolveSkinForSpecies,
@@ -145,25 +147,45 @@ export function createPet(options: PetOptions = {}): PetController {
     sound: soundEngine,
     circadian: options.circadian ?? true,
     pounceCursor: options.pounceCursor ?? true,
+    speed: options.speed,
+    durations: options.durations,
+    decisionInterval: options.decisionInterval,
   });
 
-  const energyKey = hasDom && options.petId ? `pixel-pet:energy:${options.petId}` : null;
-  if (energyKey) {
+  let savedPosition: PetPosition | undefined;
+  let sleepRemaining = 0;
+  const currentPath = hasDom ? window.location.pathname : '';
+  const sessionKey = hasDom && options.petId ? `pixel-pet:session:${options.petId}` : null;
+  if (sessionKey) {
     try {
-      const saved = JSON.parse(localStorage.getItem(energyKey) ?? 'null');
+      const saved = JSON.parse(localStorage.getItem(sessionKey) ?? 'null');
       if (saved && Number.isFinite(saved.energy) && saved.energy >= 0 && saved.energy <= 1 &&
         Number.isFinite(saved.savedAt) && saved.savedAt > 0) {
         brain.mood.energy = saved.energy;
-        brain.recoverEnergy(Date.now() - saved.savedAt);
+        const awayMs = Math.max(0, Date.now() - saved.savedAt);
+        brain.recoverEnergy(awayMs);
+        if (!saved.path || saved.path === currentPath) {
+          savedPosition = saved.position;
+        }
+        if (Number.isFinite(saved.affection)) brain.mood.affection = clamp(saved.affection, 0, 1);
+        if (Number.isFinite(saved.sleepUntil)) sleepRemaining = clamp(saved.sleepUntil - Date.now(), 0, 16000);
       }
     } catch { /* Storage may be unavailable in embedded pages. */ }
   }
 
-  function saveEnergy(): void {
-    if (!energyKey) return;
+  function saveSession(): void {
+    if (!sessionKey) return;
     const savedAt = hiddenAt ?? Date.now();
     try {
-      localStorage.setItem(energyKey, JSON.stringify({ energy: brain.mood.energy, savedAt }));
+      const remaining = brain.activity === 'sleep' ? Math.max(0, brain.slotUntil - performance.now()) : 0;
+      localStorage.setItem(sessionKey, JSON.stringify({
+        savedAt,
+        path: currentPath,
+        energy: brain.mood.energy,
+        affection: brain.mood.affection,
+        sleepUntil: Date.now() + remaining,
+        position: capturePosition(physics, getLayout()),
+      }));
     } catch { /* The pet can still play in memory. */ }
   }
 
@@ -301,6 +323,10 @@ export function createPet(options: PetOptions = {}): PetController {
     const title = document.createElement('strong');
     title.textContent = getDisplayName();
     profile.appendChild(title);
+    const hearts = document.createElement('span');
+    hearts.className = 'pp-hearts';
+    hearts.innerHTML = renderPixelHeartsMarkup(brain.mood.affection);
+    profile.appendChild(hearts);
     el.appendChild(profile);
 
     const sep = document.createElement('div');
@@ -329,10 +355,78 @@ export function createPet(options: PetOptions = {}): PetController {
   // Rendering helpers
   // ---------------------------------------------------------------------------
 
-  function drawFxOverlay(): void {
+  function drawStatusVfx(now: number): void {
+    if (!fxCtx) return;
+    const act = brain.activity;
+    const headX = physics.x + physics.facing * 26;
+    const headY = physics.y - getCanvasHeight() + 14;
+
+    if (act === 'sleep') {
+      // Cozy breathing sleep bubble near nose
+      const r = 3.2 + (Math.sin(now / 1050) * 0.5 + 0.5) * 4.2;
+      const bx = physics.x + physics.facing * 38;
+      const by = physics.y - 16;
+      fxCtx.save();
+      fxCtx.fillStyle = 'rgba(186, 224, 245, 0.58)';
+      fxCtx.strokeStyle = 'rgba(92, 134, 168, 0.72)';
+      fxCtx.lineWidth = 1.5;
+      fxCtx.beginPath();
+      fxCtx.arc(bx, by, r, 0, Math.PI * 2);
+      fxCtx.fill();
+      fxCtx.stroke();
+      fxCtx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      fxCtx.fillRect(bx - r * 0.4, by - r * 0.45, 2, 2);
+      fxCtx.restore();
+    } else if (act === 'dizzy' || act === 'bonk') {
+      // Orbiting pixel stars above head
+      fxCtx.save();
+      for (let i = 0; i < 3; i++) {
+        const angle = now / 260 + (i * Math.PI * 2) / 3;
+        const sx = physics.x + Math.cos(angle) * 20;
+        const sy = headY - 6 + Math.sin(angle) * 5.5;
+        fxCtx.fillStyle = i % 2 === 0 ? '#f4c542' : '#ffe478';
+        fxCtx.fillRect(Math.round(sx) - 1, Math.round(sy) - 3, 2, 6);
+        fxCtx.fillRect(Math.round(sx) - 3, Math.round(sy) - 1, 6, 2);
+      }
+      fxCtx.restore();
+    } else if (act === 'angry') {
+      // Pulsing pixel anger vein mark
+      const pulse = 1 + Math.sin(now / 90) * 0.14;
+      fxCtx.save();
+      fxCtx.translate(headX - physics.facing * 10, headY - 8);
+      fxCtx.scale(pulse, pulse);
+      fxCtx.fillStyle = '#d9483b';
+      fxCtx.fillRect(-5, -5, 4, 2);
+      fxCtx.fillRect(-5, -5, 2, 4);
+      fxCtx.fillRect(1, -5, 4, 2);
+      fxCtx.fillRect(3, -5, 2, 4);
+      fxCtx.fillRect(-5, 3, 4, 2);
+      fxCtx.fillRect(-5, 1, 2, 4);
+      fxCtx.fillRect(1, 3, 4, 2);
+      fxCtx.fillRect(3, 1, 2, 4);
+      fxCtx.restore();
+    } else if (act === 'sulk') {
+      // Tiny moody pixel gloom cloud above head
+      const bob = Math.sin(now / 420) * 1.5;
+      const cx = Math.round(physics.x + physics.facing * 8);
+      const cy = Math.round(headY - 12 + bob);
+      fxCtx.save();
+      fxCtx.fillStyle = 'rgba(104, 118, 126, 0.78)';
+      fxCtx.fillRect(cx - 8, cy, 16, 6);
+      fxCtx.fillRect(cx - 5, cy - 3, 10, 4);
+      fxCtx.fillStyle = 'rgba(148, 164, 174, 0.65)';
+      fxCtx.fillRect(cx - 4, cy + 8, 2, 3);
+      fxCtx.fillRect(cx + 2, cy + 8, 2, 3);
+      fxCtx.restore();
+    }
+  }
+
+  function drawFxOverlay(now: number): void {
     if (!fxCtx || !fxCanvas) return;
     const layout = getLayout();
     fxCtx.clearRect(0, 0, layout.viewportWidth, layout.viewportHeight);
+
+    drawStatusVfx(now);
 
     for (const p of particles.particles) {
       fxCtx.save();
@@ -418,6 +512,7 @@ export function createPet(options: PetOptions = {}): PetController {
       }
       const draggable = !!p.def.draggable && p.phase !== 'swatted' && p.phase !== 'carried';
       el.classList.toggle('is-draggable', draggable);
+      el.style.zIndex = p.def.kind === 'shelter' ? '2' : '';
       el.style.width = `${p.width}px`;
       el.style.height = `${p.height}px`;
       el.style.transform = `translate3d(${Math.round(p.x - p.width / 2)}px, ${Math.round(p.y - p.height)}px, 0) rotate(${p.rotation.toFixed(1)}deg) scale(${p.scale})`;
@@ -457,6 +552,13 @@ export function createPet(options: PetOptions = {}): PetController {
         }
         options.onPropLand?.(prop.def.id);
       },
+      onShatter(prop) {
+        particles.emitCrumbs(prop.x, prop.y - 8, '#6ec4eb');
+        particles.emitCrumbs(prop.x, prop.y - 8, '#fffdf8');
+        particles.emitDust(prop.x, prop.y, 1.3);
+        particles.emitEmote(prop.x, prop.y - 44, '哗啦!', '#58a8d8');
+        soundEngine.play('crunch', 1.1);
+      },
       onRemoved(prop, reason) {
         options.onPropRemoved?.(prop.def.id, reason);
       },
@@ -482,7 +584,7 @@ export function createPet(options: PetOptions = {}): PetController {
     }
 
     particles.step(dt);
-    drawFxOverlay();
+    drawFxOverlay(now);
     syncPropView();
 
     const { pose, breath, shakeX } = brain.resolveVisual(now);
@@ -501,6 +603,8 @@ export function createPet(options: PetOptions = {}): PetController {
     }
 
     if (bodyEl) {
+      // Pivot switching: hang from scruff (top) when held, plant on feet (bottom) otherwise
+      bodyEl.style.transformOrigin = physics.mode === 'held' ? '50% 15%' : '50% 100%';
       bodyEl.style.transform = `translate3d(${shakeX.toFixed(1)}px, ${hopY.toFixed(1)}px, 0) rotate(${tiltDeg.toFixed(2)}deg) scale(${(scaleX * flipX).toFixed(3)}, ${scaleY.toFixed(3)})`;
     }
 
@@ -577,7 +681,7 @@ export function createPet(options: PetOptions = {}): PetController {
     const layout = getLayout();
     physics.x = clamp(petDrag.originX + dx, layout.minX, layout.maxX);
     physics.y = clamp(petDrag.originY + dy, layout.minY, layout.floor.y);
-    brain.onDragMove(petDrag.vx);
+    brain.onDragMove(petDrag.vx, petDrag.vy);
   }
 
   function onPetPointerUp(event: PointerEvent): void {
@@ -698,6 +802,7 @@ export function createPet(options: PetOptions = {}): PetController {
     if (!prop) return;
 
     if (!drag.moved) {
+      if (brain.onShelterPoke(prop.uid, performance.now())) return;
       const pt = toStageCoords(event.clientX, event.clientY);
       propManager.poke(prop, pt.x);
       return;
@@ -747,7 +852,7 @@ export function createPet(options: PetOptions = {}): PetController {
     const now = performance.now();
     if (document.hidden) {
       hiddenAt = Date.now();
-      saveEnergy();
+      saveSession();
       lastFrameTime = 0;
     } else {
       lastFrameTime = 0;
@@ -877,7 +982,7 @@ export function createPet(options: PetOptions = {}): PetController {
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
-    saveEnergy();
+    saveSession();
     if (hasDom) {
       cancelAnimationFrame(rafId);
       closeMenu();
@@ -886,7 +991,7 @@ export function createPet(options: PetOptions = {}): PetController {
       stageEl?.remove();
       stageEl = null;
       mediaQuery?.removeEventListener('change', onReducedMotionChange);
-      window.removeEventListener('pagehide', saveEnergy);
+      window.removeEventListener('pagehide', saveSession);
       window.removeEventListener('resize', onWindowResize);
       window.removeEventListener('scroll', onWindowScroll, true);
       window.removeEventListener('pointermove', onWindowPointerMove);
@@ -920,6 +1025,7 @@ export function createPet(options: PetOptions = {}): PetController {
     petEl = document.createElement('button');
     petEl.type = 'button';
     petEl.className = 'pp-pet';
+    petEl.style.zIndex = '1';
 
     shadowEl = document.createElement('div');
     shadowEl.className = 'pp-shadow';
@@ -1001,7 +1107,7 @@ export function createPet(options: PetOptions = {}): PetController {
     });
     syncResizeObserver();
 
-    window.addEventListener('pagehide', saveEnergy);
+    window.addEventListener('pagehide', saveSession);
     window.addEventListener('resize', onWindowResize, { passive: true });
     window.addEventListener('scroll', onWindowScroll, { passive: true, capture: true });
     window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
@@ -1020,6 +1126,10 @@ export function createPet(options: PetOptions = {}): PetController {
   );
   physics.facing = -1;
   physics.perch(initialSurface, options.initialX ?? autoX);
+  restorePosition(physics, layout, savedPosition);
+  if (sleepRemaining > 0 && physics.mode === 'ground') {
+    brain.enter('sleep', sleepRemaining, performance.now(), { priority: 1, force: true });
+  }
 
   peerHandle = petHub.register(
     () => ({
@@ -1050,6 +1160,7 @@ export function createPet(options: PetOptions = {}): PetController {
     setSkin,
     listSkins,
     setSound,
+    setSpeed: speed => brain.setSpeed(speed),
     react,
     addPlatform,
     removePlatform,

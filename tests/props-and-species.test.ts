@@ -151,16 +151,15 @@ describe('Props, Skins & Distinct Species Interactions', () => {
     expect(seen.has('fetch-prop')).toBe(true);
   });
 
-  it('keeps species and skin cleanly decoupled (8 cat skins + 3 dog skins)', () => {
+  it('keeps species and skin cleanly decoupled (7 cat skins + 3 dog skins)', () => {
     const skins = listSkinsForSpecies(catSpecies);
-    expect(skins.length).toBe(8);
+    expect(skins.length).toBe(7);
     expect(Object.keys(catSkins)).toEqual(
       expect.arrayContaining([
         'tuxedo',
         'orange',
         'calico',
         'siamese-seal',
-        'siamese-blue',
         'black',
         'silver',
         'ragdoll',

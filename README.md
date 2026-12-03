@@ -33,7 +33,7 @@ const pet = createPet();
 ## 选择物种与毛色
 
 - **小猫（`cat`，默认内置）**：高冷傲娇；突发跑酷；拍飞道具
-  - 可选毛色（`skin`）：`tuxedo`（奶牛猫，默认）、`orange`（橘猫）、`calico`（三花）、`siamese-seal`（海豹重点暹罗）、`siamese-blue`（蓝重点暹罗）、`black`（黑猫）、`silver`（银渐层）、`ragdoll`（布偶）
+  - 可选毛色（`skin`）：`tuxedo`（奶牛猫，默认）、`orange`（橘猫）、`calico`（三花）、`siamese-seal`（海豹重点暹罗）、`black`（黑猫）、`silver`（银渐层）、`ragdoll`（布偶）
 - **小狗（`dog`，按需引入）**：社牛粘人；叼球邀功；追尾转圈
   - 可选毛色（`skin`）：`golden`（经典黄白，默认）、`tricolor`（三色黑背）、`cream`（奶油浅金）
 
@@ -168,7 +168,7 @@ export function App() {
 - **观察体力**：追逐和挥爪会消耗精力。玩累后猫会打盹，睡醒又会玩。试玩页把鼠标停在顶部动作名称上，可以看到精力、道具吸引力和继续自由活动的分数。
 
 - **慢划它的背**：撸毛呼噜（小狗会直接翻肚皮求摸）
-- **按住拎起来甩**：悬空蹬腿，松手后 Q 弹落地
+- **按住拎起来甩**：拎起后颈变成软绵绵的液体猫，随惯性钟摆摆荡，松手后 Q 弹落地
 - **连续狂戳**：小猫会炸毛冷战，轻撸或喂小鱼干才会原谅你；小狗会开心转圈
 - **右键宠物**（开启 `contextMenu: true` 时）：打开快捷菜单，随时扔小木棒、毛线球、小纸团或喂小鱼干
 - **页面里打字**：它会转头看你、轻抖耳朵
@@ -177,7 +177,7 @@ export function App() {
 
 | 参数 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `petId` | `string` | 可选 | 在同一浏览器内保存这只宠物的精力，离开期间逐渐恢复；多只宠物请分别设置 ID |
+| `petId` | `string` | 可选 | 刷新后恢复所在踏板、相对位置、朝向、好感、剩余睡眠和精力。精力在离开期间恢复，多只宠物分别设置 ID |
 | `species` | `'cat' \| PetSpeciesDefinition` | `'cat'` | 宠物物种，小狗通过 `pixel-pet/species/dog` 引入 |
 | `skin` | `string` | 物种默认毛色 | 宠物毛色 |
 | `platforms` | `string \| string[]` | `undefined` | 自动识别为踏板的 CSS 选择器 |
@@ -190,6 +190,9 @@ export function App() {
 | `circadian` | `boolean` | `true` | 昼夜作息（深夜爱打盹，清晨爱伸懒腰） |
 | `contextMenu` | `boolean` | `false` | 是否允许右键宠物弹出快捷扔道具菜单 |
 | `watchTyping` | `boolean` | `true` | 在输入框打字时是否做出反应 |
+| `speed` | `number` | `1` | 整体动作与行为节奏倍率（`0.25` ~ `3`）；`< 1` 整体偏慵懒，同时会放慢移动与帧率 |
+| `durations` | `Partial<Record<PetActivity, number \| [number, number]>>` | `undefined` | 单独指定某个动作持续时长（ms），如 `{ sunbathe: [30000, 45000] }`，不影响移动与帧率，优先级高于 `speed` |
+| `decisionInterval` | `[number, number]` | `[8500, 16000]` | 自主切换下一个行为的间隔区间（ms） |
 | `zIndex` | `number` | `40` | 宠物图层层级 |
 | `onSpeciesChange` | `(speciesId: string) => void` | `undefined` | 物种切换回调 |
 | `onSkinChange` | `(skinId: string) => void` | `undefined` | 毛色切换回调 |

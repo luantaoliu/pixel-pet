@@ -29,14 +29,17 @@ export interface ActiveProp {
   createdAt: number;
   /** Subtle bounce flag for initial landing dust. */
   hasLandedOnce: boolean;
+  /** True once an edge-push prop (e.g. cup) has been pushed off an elevated platform. */
+  pushedOffEdge?: boolean;
 }
 
 export interface PropEvents {
   onLand?: (prop: ActiveProp, surface: PlatformSurface, impact: number) => void;
+  onShatter?: (prop: ActiveProp) => void;
   onRemoved?: (prop: ActiveProp, reason: 'swatted' | 'eaten') => void;
 }
 
-const DEFAULT_POOL = ['wand', 'yarn', 'paper', 'fish'];
+const DEFAULT_POOL = ['wand', 'yarn', 'paper', 'fish', 'box', 'cup'];
 let nextPropUid = 1;
 
 /**
@@ -134,6 +137,21 @@ export class PropManager {
     prop.vx = direction * randomRange(165, 245);
     prop.vy = -randomRange(160, 230);
     prop.angularVelocity = direction * randomRange(260, 420) * prop.def.physics.spinFactor;
+  }
+
+  /** Slow deliberate paw nudge along a platform (used for edge-push props like cups). */
+  nudge(prop: ActiveProp, direction: -1 | 1, speed = 155): void {
+    if (prop.phase === 'swatted' || prop.phase === 'consumed') return;
+    prop.bats += 1;
+    prop.vx = direction * speed;
+    prop.rotation = direction * 6;
+  }
+
+  /** Cleanly consumes/removes a prop (e.g. collapsed cardboard box or shattered cup). */
+  consume(prop: ActiveProp): void {
+    if (prop.phase === 'consumed') return;
+    prop.scale = 0;
+    prop.phase = 'consumed';
   }
 
   /**
@@ -273,10 +291,14 @@ export class PropManager {
           if (Math.abs(prop.vx) > 4) {
             prop.x += prop.vx * dt;
             prop.rotation += (prop.vx * 0.45 * prop.def.physics.spinFactor) * dt;
-            // If batted off an elevated platform edge, fall off naturally!
+            // If batted or nudged off an elevated platform edge, fall off naturally!
             if (!surface.isViewportFloor && (prop.x < surface.left - 14 || prop.x > surface.right + 14)) {
               prop.phase = 'falling';
               prop.surfaceId = null;
+              if (prop.def.kind === 'edge-push') {
+                prop.pushedOffEdge = true;
+                prop.angularVelocity = Math.sign(prop.vx || 1) * 280;
+              }
             } else if (surface.isViewportFloor) {
               if (prop.x < layout.minX || prop.x > layout.maxX) {
                 prop.x = clamp(prop.x, layout.minX, layout.maxX);
@@ -285,6 +307,9 @@ export class PropManager {
             }
           } else {
             prop.vx = 0;
+            if (prop.def.kind === 'shelter' || prop.def.kind === 'edge-push') {
+              prop.rotation *= Math.pow(0.05, dt);
+            }
           }
           continue;
         }
@@ -317,6 +342,12 @@ export class PropManager {
             events?.onLand?.(prop, hit, impact);
           }
 
+          if (prop.pushedOffEdge && impact > 180) {
+            prop.phase = 'consumed';
+            events?.onShatter?.(prop);
+            continue;
+          }
+
           if (impact > 165) {
             prop.vy = -impact * prop.def.physics.bounciness;
             prop.vx *= 0.8;
@@ -324,18 +355,29 @@ export class PropManager {
           } else {
             prop.vy = 0;
             prop.angularVelocity = 0;
+            if (prop.def.kind === 'shelter' || prop.def.kind === 'edge-push') {
+              prop.rotation = 0;
+            }
             prop.phase = 'grounded';
             prop.surfaceId = hit.id;
           }
         } else if (prop.y >= layout.floor.y) {
           const impact = prop.vy;
           prop.y = layout.floor.y;
+          if (prop.pushedOffEdge) {
+            prop.phase = 'consumed';
+            events?.onShatter?.(prop);
+            continue;
+          }
           if (!prop.hasLandedOnce) {
             prop.hasLandedOnce = true;
             events?.onLand?.(prop, layout.floor, impact);
           }
           prop.vy = 0;
           prop.angularVelocity = 0;
+          if (prop.def.kind === 'shelter' || prop.def.kind === 'edge-push') {
+            prop.rotation = 0;
+          }
           prop.phase = 'grounded';
           prop.surfaceId = layout.floor.id;
         }

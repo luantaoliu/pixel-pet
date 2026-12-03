@@ -23,10 +23,20 @@ let nextPlatformId = 1;
  */
 export class PlatformRegistry {
   private entries = new Map<HTMLElement, RegisteredPlatform>();
+  private elementIds = new WeakMap<HTMLElement, string>();
   private listeners = new Set<LayoutListener>();
   private selectors: string[] = [];
   private ignoreSelector = '[data-pet-ignore]';
   private rootEl: HTMLElement | null = null;
+
+  private getStableElementId(element: HTMLElement): string {
+    let id = this.elementIds.get(element);
+    if (!id) {
+      id = `el-${nextPlatformId++}`;
+      this.elementIds.set(element, id);
+    }
+    return id;
+  }
 
   /** Binds this registry to a local container element (null = global viewport). */
   setRoot(root: HTMLElement | null): void {
@@ -244,9 +254,9 @@ export class PlatformRegistry {
       // 2. CSS selector auto-discovered platforms (<VPetProvider :platforms="[...]">)
       for (const sel of this.selectors) {
         try {
-          queryRoot.querySelectorAll<HTMLElement>(sel).forEach((el, idx) => {
+          queryRoot.querySelectorAll<HTMLElement>(sel).forEach(el => {
             const label = el.dataset.petPlatform?.trim() || el.getAttribute('aria-label') || sel;
-            pushElement(el, `sel:${sel}:${idx}`, label);
+            pushElement(el, this.getStableElementId(el), label);
           });
         } catch {
           // Ignore invalid selector
@@ -254,10 +264,10 @@ export class PlatformRegistry {
       }
 
       // 3. Raw [data-pet-platform] HTML attribute fallback
-      queryRoot.querySelectorAll<HTMLElement>('[data-pet-platform]').forEach((el, idx) => {
+      queryRoot.querySelectorAll<HTMLElement>('[data-pet-platform]').forEach(el => {
         const val = el.dataset.petPlatform?.trim();
         if (!val) return;
-        pushElement(el, `attr:${idx}`, val);
+        pushElement(el, this.getStableElementId(el), val);
       });
     }
 

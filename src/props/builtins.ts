@@ -144,9 +144,82 @@ export const driedFishProp: PropDefinition = defineProp({
   ],
 });
 
+/** 纸箱：猫界无法抗拒的庇护所，猫会钻进去露头偷看，点纸箱会弹出来吓你 */
+export const cardboardBoxProp: PropDefinition = defineProp({
+  id: 'box',
+  name: '纸箱',
+  kind: 'shelter',
+  pixelSize: 3,
+  draggable: true,
+  accentColor: '#c48a4c',
+  physics: {
+    gravity: 1480,
+    bounciness: 0.14,
+    friction: 9.0,
+    spinFactor: 0.2,
+  },
+  palette: {
+    o: '#4d331d',
+    l: '#e3b277', // box highlight flap
+    m: '#c99053', // main cardboard
+    d: '#9f6c38', // box shadow / inside rim
+    t: '#f2dcb8', // packing tape
+  },
+  grid: [
+    '.oooo..........oooo.',
+    'olllloooooooooooollo',
+    'ollllddddddddddllllo',
+    '.oommmmmmmmmmmmmmoo.',
+    '..ommmmmttmmmmmmmo..',
+    '..ommmmmttmmmmmmmo..',
+    '..ommmmmmmmmmmmmmo..',
+    '..ommmmddddmmmmmmo..',
+    '..ommmmmmmmmmmmmmo..',
+    '..oddddddddddddddo..',
+    '..oooooooooooooooo..',
+  ],
+});
+
+/** 桌面水杯：猫最爱盯着你慢慢把它推下踏板边缘 */
+export const waterCupProp: PropDefinition = defineProp({
+  id: 'cup',
+  name: '水杯',
+  kind: 'edge-push',
+  pixelSize: 3,
+  draggable: true,
+  accentColor: '#58a8d8',
+  physics: {
+    gravity: 1500,
+    bounciness: 0.1,
+    friction: 4.2,
+    spinFactor: 0.6,
+  },
+  palette: {
+    o: '#354854',
+    w: '#fffdf8', // ceramic mug
+    s: '#dce6ec', // mug shadow
+    b: '#6ec4eb', // water surface
+    h: '#c7efff', // water shine
+  },
+  grid: [
+    '.oooooooo.',
+    'ohbbbbbboo',
+    'owwwwwwwso',
+    'owwwwwwsoo',
+    'owwwwwws.o',
+    'owwwwwws.o',
+    'owwwwwwsoo',
+    'owwwwwwwso',
+    'osssssssso',
+    '.oooooooo.',
+  ],
+});
+
 export const builtinProps: readonly PropDefinition[] = [
   wandProp,
   yarnBallProp,
   paperBallProp,
   driedFishProp,
+  cardboardBoxProp,
+  waterCupProp,
 ];

@@ -67,6 +67,7 @@
     "vitest": "^3.2.4"
   },
   "scripts": {
+    "dev": "vite --config vite.playground.config.ts",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "dev:playground": "vite --config vite.playground.config.ts",

@@ -74,12 +74,19 @@ body {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border: 2px solid var(--soft-border);
-  border-radius: 99px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
   background: var(--panel);
-  color: var(--muted);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 600;
+  box-shadow: 0 3px 0 var(--shadow);
+}
+
+.pg-hearts {
+  margin-left: 4px;
+  padding-left: 7px;
+  border-left: 2px solid #e7eee2;
 }
 
 .pg-dot {
@@ -202,7 +209,7 @@ body {
 
 .pg-row-top {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
@@ -212,6 +219,7 @@ body {
 
 .pg-segment {
   display: inline-flex;
+  align-items: stretch;
   padding: 3px;
   border: 2px solid var(--border);
   border-radius: 10px;
@@ -220,6 +228,9 @@ body {
 }
 
 .pg-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 5px 12px;
   border: 0;
   border-radius: 7px;
@@ -276,10 +287,14 @@ body {
 
 .pg-switches {
   display: inline-flex;
+  align-items: stretch;
   gap: 6px;
 }
 
 .pg-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 5px 10px;
   border: 2px solid var(--soft-border);
   border-radius: 8px;
@@ -298,9 +313,47 @@ body {
 /* Toy Hotbar */
 .pg-hotbar {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 8px;
-  padding: 14px 16px;
+  padding: 14px 16px 10px;
+}
+
+.pg-behaviors {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 12px;
+}
+
+.pg-behaviors-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.pg-act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 2px solid var(--soft-border);
+  border-radius: 99px;
+  background: #ffffff;
+  color: var(--ink);
+  font: 600 12px/1.1 inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease;
+}
+
+.pg-act-btn:hover {
+  border-color: var(--accent);
+  background: var(--panel-alt);
+}
+
+.pg-act-btn:active {
+  transform: translateY(1px);
 }
 
 .pg-slot {
@@ -344,36 +397,143 @@ body {
   line-height: 1;
 }
 
-/* Compact Footer */
+/* Compact Footer + Smooth Animated Caret Input (100ms) */
 .pg-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   padding: 10px 16px;
   border-top: 2px solid #e7eee2;
   background: var(--panel-alt);
 }
 
-.pg-input {
-  width: 220px;
-  padding: 6px 10px;
+.pg-smooth-input {
+  --caret: var(--accent);
+  --halo: rgba(39, 103, 73, 0.16);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 9px;
   border: 2px solid var(--soft-border);
   border-radius: 8px;
   background: #ffffff;
-  color: var(--ink);
-  font: 12px/1.2 inherit;
-  outline: none;
-}
-
-.pg-input:focus {
-  border-color: var(--accent);
-}
-
-.pg-hint {
-  font-size: 12px;
-  font-weight: 600;
   color: var(--muted);
+  transition: border-color 140ms ease, box-shadow 170ms ease;
+}
+
+.pg-smooth-input:focus-within {
+  border-color: var(--caret);
+  box-shadow: 0 0 0 3px var(--halo);
+}
+
+.pg-input-clip {
+  --text-inset: 4px;
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  overflow: clip;
+  font-size: 13px;
+  line-height: 22px;
+  letter-spacing: 0.015em;
+}
+
+.pg-input-field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px var(--text-inset);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  outline: none;
+  color: var(--ink);
+  caret-color: var(--caret);
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.pg-input-field::placeholder {
+  color: var(--muted);
+}
+
+.pg-input-mirror {
+  position: absolute;
+  top: 0;
+  left: var(--text-inset);
+  width: max-content;
+  white-space: pre;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.pg-animated-caret {
+  position: absolute;
+  left: 0;
+  top: calc(50% - 8px);
+  height: 16px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--caret);
+  box-shadow: 0 0 5px var(--halo);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.pg-smooth-input.is-active .pg-input-field {
+  caret-color: transparent;
+}
+
+.pg-smooth-input.is-active .pg-animated-caret {
+  visibility: visible;
+  transition: transform 100ms cubic-bezier(0.21, 1, 0.34, 1);
+}
+
+.pg-smooth-input.is-active:not(.is-typing) .pg-animated-caret {
+  animation: pg-caret-blink 1.05s step-end infinite;
+}
+
+@keyframes pg-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.pg-clear-input {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: 700 14px/1 ui-monospace, monospace;
+  cursor: pointer;
+}
+
+.pg-clear-input.is-empty {
+  visibility: hidden;
+}
+
+.pg-clear-input:hover {
+  background: var(--panel-alt);
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-smooth-input,
+  .pg-smooth-input.is-active .pg-animated-caret {
+    transition: none;
+  }
+  .pg-smooth-input.is-active:not(.is-typing) .pg-animated-caret {
+    animation: none;
+  }
 }
 
 /* Collapsible Code Drawer */
@@ -408,7 +568,7 @@ body {
 
 @media (max-width: 680px) {
   .pg-hotbar {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .pg-foot {
     flex-direction: column;

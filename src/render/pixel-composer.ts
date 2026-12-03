@@ -18,13 +18,32 @@ export interface PixelLayer {
 }
 
 export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPose>> = {
+  walk5: 'walk2',
+  walk6: 'walk4',
   dizzy: 'land',
   belly: 'happy',
+  belly2: 'happy',
+  belly3: 'dozy',
+  groom2: 'groom',
+  groom3: 'groom',
+  sitSway: 'sit',
+  loafSway: 'loaf',
+  scratch1: 'groom',
+  scratch2: 'sit',
+  knead1: 'crouch',
+  knead2: 'loaf',
+  knead3: 'crouch',
+  knead4: 'loaf',
   pounce: 'jump',
   bipedal1: 'walk1',
   bipedal2: 'walk3',
   sulk: 'sit',
   peek: 'crouch',
+  yawn1: 'sit',
+  yawn2: 'happy',
+  sunbathe1: 'sleep',
+  sunbathe2: 'dozy',
+  boxPeek: 'crouch',
 };
 
 export function resolveAvailablePose(

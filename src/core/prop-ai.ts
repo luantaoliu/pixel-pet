@@ -18,6 +18,7 @@ import { clamp, pickRandom } from './spring';
 export interface PropAIHost {
   readonly species: PetSpeciesDefinition;
   readonly mood: PetMoodState;
+  readonly speed: number;
   readonly activity: PetActivity;
   readonly slotStartedAt: number;
   readonly slotUntil: number;
@@ -38,12 +39,14 @@ export interface PropAIHost {
  */
 export class PropAI {
   activePropUid: number | null = null;
+  shelterPropUid: number | null = null;
   approach: PropApproachStyle = 'walk';
   teaseSwatUntil = 0;
 
   private pounceDone = false;
   private attackExecuted = false;
   private nextEatBiteAt = 0;
+  private pushDir: -1 | 1 = 1;
 
   constructor(
     private readonly physics: PetPhysics,
@@ -52,6 +55,31 @@ export class PropAI {
   ) {}
 
   resetAttack(): void {
+    this.attackExecuted = false;
+  }
+
+  /** Pops the pet out of a cardboard box when the user clicks the box! */
+  popOutOfShelter(host: PropAIHost, propUid: number, now: number): boolean {
+    if (this.shelterPropUid !== propUid || host.activity !== 'box-hide') return false;
+    const prop = this.props.props.find(p => p.uid === propUid);
+    this.shelterPropUid = null;
+    this.activePropUid = null;
+    if (prop) {
+      this.particles.emitCrumbs(prop.x, prop.y - 14, prop.def.accentColor);
+      this.props.consume(prop);
+    }
+    this.physics.hop.impulse(-250);
+    this.physics.squash.impulse(2.4);
+    host.playSound('boing', 1.0);
+    host.adjustAffection(0.08);
+    this.particles.emitEmote(this.physics.x, this.physics.y - 68, '吓你!', '#e8645a');
+    host.enter('boing', 620, now, { locked: true, priority: 3, force: true });
+    return true;
+  }
+
+  cancel(): void {
+    this.activePropUid = null;
+    this.shelterPropUid = null;
     this.attackExecuted = false;
   }
 
@@ -79,22 +107,36 @@ export class PropAI {
   bestPropScore = 0;
   leaveScore = 0;
 
-  private selectTarget(host: PropAIHost, now: number): ActiveProp | null {
+  private selectTarget(
+    host: PropAIHost,
+    now: number,
+    suppressedPropUids?: ReadonlySet<number>
+  ): ActiveProp | null {
     this.leaveScore = 0.12 + 0.65 * (1 - host.mood.energy) ** 2;
     this.bestPropScore = 0;
     let best: ActiveProp | null = null;
     for (const prop of this.props.props) {
       if (prop.phase === 'consumed' || prop.phase === 'swatted') continue;
+      if (suppressedPropUids && prop.phase !== 'dragged' && suppressedPropUids.has(prop.uid)) continue;
       if (prop.phase === 'carried') {
         this.bestPropScore = 1;
         return prop;
       }
       const treat = prop.def.kind === 'treat';
+      const shelter = prop.def.kind === 'shelter';
+      const edgePush = prop.def.kind === 'edge-push';
       if (host.activity === 'sulk' && !treat) continue;
+      if (prop.pushedOffEdge) continue;
       const dx = prop.x - this.physics.x;
       const dy = prop.y - (this.physics.y - 36);
       const proximity = 1 / (1 + Math.hypot(dx, dy) / 650);
-      let score = treat ? 0.95 : host.mood.energy * (0.65 + 0.35 * host.species.temperament.playfulness);
+      let score = treat
+        ? 0.95
+        : shelter
+          ? 0.92
+          : edgePush
+            ? 0.86
+            : host.mood.energy * (0.65 + 0.35 * host.species.temperament.playfulness);
       if (prop.phase === 'dragged') {
         const age = now - (prop.dragMotion?.at ?? prop.createdAt);
         score *= 1.6 * clamp(1 - age / 3200, 0, 1);
@@ -110,21 +152,37 @@ export class PropAI {
   }
 
   /** Runs prop pursuit / interaction when an active prop exists. Returns true when prop AI owns this frame. */
-  step(host: PropAIHost, dt: number, now: number, layout: WorldLayout): boolean {
+  step(
+    host: PropAIHost,
+    dt: number,
+    now: number,
+    layout: WorldLayout,
+    suppressedPropUids?: ReadonlySet<number>
+  ): boolean {
     const act = host.activity;
-    const targetProp = this.selectTarget(host, now);
+    const targetProp = this.selectTarget(host, now, suppressedPropUids);
 
     if (
       !targetProp ||
       act === 'sleep' || act === 'nod-off' ||
       act === 'angry' ||
       act === 'held' ||
+      act === 'startle' ||
       act === 'bonk' ||
       (act === 'sulk' && targetProp.def.kind !== 'treat')
     ) {
       if (this.activePropUid !== null) {
         this.activePropUid = null;
-        if (act === 'chase-prop' || act === 'crouch-prop' || act === 'idle-stand' || act === 'bat-prop' || act === 'swat-prop') {
+        this.shelterPropUid = null;
+        if (
+          act === 'chase-prop' ||
+          act === 'crouch-prop' ||
+          act === 'idle-stand' ||
+          act === 'bat-prop' ||
+          act === 'swat-prop' ||
+          act === 'push-prop' ||
+          act === 'box-hide'
+        ) {
           host.enter(host.species.temperament.pride > 0.5 ? 'groom' : 'sit', 1500, now, {
             priority: 1,
             force: true,
@@ -144,9 +202,9 @@ export class PropAI {
   }
 
   private pickApproach(host: PropAIHost, prop: ActiveProp): PropApproachStyle {
-    const allowed = host.species.behaviors?.propApproaches ?? ['walk', 'sprint', 'pounce', 'bipedal'];
-    if (prop.def.kind === 'treat' && allowed.includes('bipedal') && Math.random() < 0.45) {
-      return 'bipedal';
+    const allowed = host.species.behaviors?.propApproaches ?? ['walk', 'sprint', 'pounce'];
+    if (prop.def.kind === 'treat' && allowed.includes('sprint') && Math.random() < 0.45) {
+      return 'sprint';
     }
     if (host.species.temperament.chaos > 0.5 && allowed.includes('pounce') && Math.random() < 0.38) {
       return 'pounce';
@@ -185,6 +243,12 @@ export class PropAI {
 
     // User dragging/waving toy to tease pet
     if (prop.phase === 'dragged') {
+      if (host.activity === 'box-hide' && this.shelterPropUid === prop.uid) {
+        this.shelterPropUid = null;
+        this.physics.hop.impulse(-170);
+        host.enter('idle-stand', 700, now, { priority: 2, force: true });
+        return;
+      }
       const dx = prop.x - this.physics.x;
       if (Math.abs(dx) > 10) this.physics.facing = dx > 0 ? 1 : -1;
       const stillMs = now - (prop.dragMotion?.at ?? prop.createdAt);
@@ -196,15 +260,15 @@ export class PropAI {
       }
       if (host.activity !== next) host.enter(next, Infinity, now, { priority: 2, force: true });
       if (next === 'chase-prop') {
-        this.physics.walkStep(host.species.personality.chaseSpeed, dt, currentSurface);
+        this.physics.walkStep(host.species.personality.chaseSpeed * host.speed, dt, currentSurface);
       } else if (next === 'crouch-prop') {
         this.physics.squash.target = 0.82;
-        if (Math.hypot(dx, height) < 82 && now - host.slotStartedAt >= 180 && !host.isOnCooldown('wandHop', now)) {
-          host.setCooldown('wandHop', 1450, now);
-          this.teaseSwatUntil = now + 240;
+        if (Math.hypot(dx, height) < 82 && now - host.slotStartedAt >= 240 / host.speed && !host.isOnCooldown('wandHop', now)) {
+          host.setCooldown('wandHop', 1800 / host.speed, now);
+          this.teaseSwatUntil = now + 280 / host.speed;
           host.mood.energy = Math.max(0.15, host.mood.energy - 0.065);
-          this.physics.hop.impulse(-240);
-          this.physics.squash.impulse(2.2);
+          this.physics.hop.impulse(-220);
+          this.physics.squash.impulse(2.0);
           host.playSound('swat', 0.7);
           this.particles.emitSlash(prop.x, prop.y - prop.height * 0.5, this.physics.facing);
         }
@@ -227,7 +291,7 @@ export class PropAI {
         const readyForSwat =
           host.species.personality.swatToysOffLedge &&
           prop.bats >= (prop.def.batsBeforeSwat ?? 2);
-        host.enter(readyForSwat ? 'swat-prop' : 'bat-prop', readyForSwat ? 460 : 320, now, {
+        host.enter(readyForSwat ? 'swat-prop' : 'bat-prop', readyForSwat ? 540 : 400, now, {
           locked: true,
           priority: 3,
           force: true,
@@ -238,11 +302,11 @@ export class PropAI {
 
     // Playful bat
     if (host.activity === 'bat-prop') {
-      if (!this.attackExecuted && now - host.slotStartedAt >= 90) {
+      if (!this.attackExecuted && now - host.slotStartedAt >= 120 / host.speed) {
         this.attackExecuted = true;
         const dir: -1 | 1 = prop.x >= this.physics.x ? 1 : -1;
         this.physics.facing = dir;
-        this.physics.squash.impulse(2.1);
+        this.physics.squash.impulse(2.0);
         host.playSound('swat', 0.8);
         this.props.bat(prop, dir);
         this.particles.emitSlash(prop.x, prop.y - 16, dir);
@@ -257,13 +321,13 @@ export class PropAI {
 
     // Final KO PAW SWAT -> sends toy spinning OFF-SCREEN!
     if (host.activity === 'swat-prop') {
-      if (!this.attackExecuted && now - host.slotStartedAt >= 95) {
+      if (!this.attackExecuted && now - host.slotStartedAt >= 130 / host.speed) {
         this.attackExecuted = true;
         const swatDir: -1 | 1 = prop.x >= this.physics.x ? 1 : -1;
         this.physics.facing = swatDir;
         this.physics.squash.value = 1.2;
-        this.physics.squash.impulse(-2.8);
-        this.physics.hop.impulse(-130);
+        this.physics.squash.impulse(-2.6);
+        this.physics.hop.impulse(-125);
         host.playSound('swat', 1.2);
         this.props.swatOffScreen(prop, swatDir, layout.viewportWidth);
         this.particles.emitSlash(prop.x, prop.y - 18, swatDir);
@@ -272,10 +336,71 @@ export class PropAI {
       }
       if (now >= host.slotUntil) {
         this.activePropUid = null;
-        host.enter(host.species.temperament.pride > 0.5 ? 'groom' : 'sit', 1600, now, {
+        host.enter(host.species.temperament.pride > 0.5 ? 'groom' : 'sit', 2400, now, {
           priority: 1,
           force: true,
         });
+      }
+      return;
+    }
+
+    // Hiding inside cardboard box (shelter)
+    if (host.activity === 'box-hide') {
+      if (prop.def.kind !== 'shelter' || prop.phase !== 'grounded') {
+        this.shelterPropUid = null;
+        this.activePropUid = null;
+        this.physics.hop.impulse(-170);
+        host.enter('idle-stand', 700, now, { priority: 2, force: true });
+        return;
+      }
+      this.physics.x = prop.x;
+      this.physics.y = prop.y;
+      if (now >= host.slotUntil) {
+        this.shelterPropUid = null;
+        this.activePropUid = null;
+        this.particles.emitCrumbs(prop.x, prop.y - 14, prop.def.accentColor);
+        this.props.consume(prop);
+        this.physics.hop.impulse(-180);
+        this.physics.squash.impulse(1.8);
+        host.playSound('boing', 0.8);
+        host.adjustAffection(0.08);
+        this.particles.emitEmote(this.physics.x, this.physics.y - 64, '舒服~', '#e07569');
+        host.enter('happy-spin', 680, now, { priority: 2, force: true });
+      }
+      return;
+    }
+
+    // Deliberate slow paw-pushing a cup toward the platform edge
+    if (host.activity === 'push-prop') {
+      this.physics.facing = this.pushDir;
+      const windupMs = 560 / host.speed;
+      if (!this.attackExecuted && now - host.slotStartedAt >= windupMs) {
+        this.attackExecuted = true;
+        this.physics.squash.impulse(1.5);
+        host.playSound('swat', 0.65);
+        this.props.nudge(prop, this.pushDir, 215);
+        this.particles.emitSlash(prop.x, prop.y - 16, this.pushDir);
+
+        // On flat viewport floor (no cliff to push off), tip & splash after 3 nudges
+        if (currentSurface.isViewportFloor && prop.bats >= 3) {
+          this.particles.emitCrumbs(prop.x, prop.y - 10, '#6ec4eb');
+          this.particles.emitCrumbs(prop.x, prop.y - 10, '#fffdf8');
+          this.particles.emitEmote(this.physics.x, this.physics.y - 64, '哗啦!', '#58a8d8');
+          this.props.consume(prop);
+          this.activePropUid = null;
+          host.enter('groom', 2400, now, { priority: 1, force: true });
+          return;
+        }
+      }
+      if (prop.pushedOffEdge) {
+        this.activePropUid = null;
+        this.particles.emitEmote(this.physics.x, this.physics.y - 64, '不关我事', '#6b7a72');
+        host.adjustAffection(0.04);
+        host.enter('groom', 2600, now, { priority: 1, force: true });
+        return;
+      }
+      if (now >= host.slotUntil) {
+        host.enter('chase-prop', Infinity, now, { priority: 2, force: true });
       }
       return;
     }
@@ -284,7 +409,7 @@ export class PropAI {
     if (host.activity === 'eat-prop') {
       this.physics.facing = prop.x >= this.physics.x ? 1 : -1;
       if (now >= this.nextEatBiteAt) {
-        this.nextEatBiteAt = now + 430;
+        this.nextEatBiteAt = now + 520 / host.speed;
         this.physics.squash.impulse(-1.4);
         host.playSound('crunch');
         this.particles.emitCrumbs(prop.x, prop.y - 6, prop.def.accentColor);
@@ -294,7 +419,7 @@ export class PropAI {
           host.adjustAffection(0.16);
           host.mood.energy = clamp(host.mood.energy + 0.15, 0, 1);
           host.emitSpeciesEmote('eat', '#e07569');
-          host.enter('purr', 1400, now, { priority: 2, force: true });
+          host.enter('purr', 1800, now, { priority: 2, force: true });
         } else if (prop.bitesLeft === 2) {
           this.particles.emitEmote(this.physics.x, this.physics.y - 60, '嚼嚼', '#d69049');
         }
@@ -313,7 +438,7 @@ export class PropAI {
       if (Math.abs(dxLaunch) > 22) {
         this.physics.facing = dxLaunch > 0 ? 1 : -1;
         host.enter('chase-prop', Infinity, now, { priority: 2, force: true });
-        this.physics.walkStep(host.species.personality.chaseSpeed, dt, currentSurface);
+        this.physics.walkStep(host.species.personality.chaseSpeed * host.speed, dt, currentSurface);
       } else {
         const landX = clamp(
           prop.x - (prop.x > this.physics.x ? 34 : -34),
@@ -325,16 +450,57 @@ export class PropAI {
       return;
     }
 
-    // Same-surface pursuit: walk, sprint, bipedal dash, or flying pounce!
+    // Same-surface pursuit: walk, sprint, bipedal dash, or short athletic pounce!
     const dx = prop.x - this.physics.x;
     const absDx = Math.abs(dx);
-    const strikeDist = prop.def.kind === 'treat' ? 36 : 44;
+    const strikeDist =
+      prop.def.kind === 'shelter' ? 28 : prop.def.kind === 'treat' ? 36 : 44;
 
-    if (this.approach === 'pounce' && !this.pounceDone && absDx > 85 && absDx < 240) {
+    if (
+      prop.def.kind === 'toy' &&
+      this.approach === 'pounce' &&
+      !this.pounceDone &&
+      absDx > 68 &&
+      absDx < 148
+    ) {
       this.pounceDone = true;
-      const landX = clamp(prop.x - Math.sign(dx) * 30, currentSurface.left, currentSurface.right);
+      const landX = clamp(prop.x - Math.sign(dx) * 32, currentSurface.left, currentSurface.right);
       this.particles.emitEmote(this.physics.x, this.physics.y - 64, '扑!', prop.def.accentColor);
       host.scheduleJump(currentSurface, landX, now, true);
+      return;
+    }
+
+    // For edge-push (cup), position on the inner side of the cup so we push it TOWARD the nearest edge!
+    if (prop.def.kind === 'edge-push') {
+      const distLeft = prop.x - currentSurface.left;
+      const distRight = currentSurface.right - prop.x;
+      const pushDir: -1 | 1 = currentSurface.isViewportFloor
+        ? (dx >= 0 ? 1 : -1)
+        : distLeft < distRight
+          ? -1
+          : 1;
+      const desiredX = clamp(prop.x - pushDir * 36, currentSurface.left, currentSurface.right);
+      const pushDx = desiredX - this.physics.x;
+      if (Math.abs(pushDx) > 16) {
+        this.physics.facing = pushDx > 0 ? 1 : -1;
+        host.enter('chase-prop', Infinity, now, { priority: 2, force: true });
+        const hitEdge = this.physics.walkStep(
+          host.species.personality.walkSpeed * 1.15 * host.speed,
+          dt,
+          currentSurface
+        );
+        if (!hitEdge) return;
+      }
+      this.pushDir = pushDir;
+      this.physics.facing = pushDir;
+      this.attackExecuted = false;
+      this.particles.emitEmote(
+        this.physics.x,
+        this.physics.y - 64,
+        prop.bats === 0 ? '盯…' : '再推一点…',
+        '#58a8d8'
+      );
+      host.enter('push-prop', 1150, now, { locked: true, priority: 3, force: true });
       return;
     }
 
@@ -342,17 +508,23 @@ export class PropAI {
       this.physics.facing = dx > 0 ? 1 : -1;
       host.enter('chase-prop', Infinity, now, { priority: 2, force: true });
       const speedMult =
-        this.approach === 'bipedal' ? 1.38 : this.approach === 'sprint' ? 1.25 : 0.92;
+        prop.def.kind === 'shelter'
+          ? 0.85
+          : this.approach === 'bipedal'
+            ? 1.24
+            : this.approach === 'sprint'
+              ? 1.15
+              : 0.86;
       const hitEdge = this.physics.walkStep(
-        host.species.personality.chaseSpeed * speedMult,
+        host.species.personality.chaseSpeed * speedMult * host.speed,
         dt,
         currentSurface
       );
-      if (this.approach === 'bipedal' && Math.random() < dt * 8) {
+      if (this.approach === 'bipedal' && prop.def.kind !== 'shelter' && Math.random() < dt * 7 * host.speed) {
         this.particles.emitDust(this.physics.x, this.physics.y, 0.45);
       }
       if (hitEdge && absDx > strikeDist + 24) {
-        host.enter('sit', 1400, now, { priority: 1, force: true });
+        host.enter('sit', 2000, now, { priority: 1, force: true });
       }
       return;
     }
@@ -364,11 +536,24 @@ export class PropAI {
       if (host.species.behaviors.hooks.onPropReach(ctx, prop)) return;
     }
 
+    if (prop.def.kind === 'shelter') {
+      this.shelterPropUid = prop.uid;
+      this.physics.x = prop.x;
+      this.physics.y = prop.y;
+      this.physics.hop.impulse(-150);
+      this.physics.squash.impulse(1.8);
+      this.particles.emitDust(prop.x, prop.y, 0.8);
+      host.playSound('boing', 0.75);
+      this.particles.emitEmote(prop.x, prop.y - 64, '纸箱!', prop.def.accentColor);
+      host.enter('box-hide', 8800, now, { locked: false, priority: 3, force: true });
+      return;
+    }
+
     if (prop.def.kind === 'treat') {
-      this.nextEatBiteAt = now + 260;
-      host.enter('eat-prop', 3000, now, { locked: true, priority: 3, force: true });
+      this.nextEatBiteAt = now + 320 / host.speed;
+      host.enter('eat-prop', 3600, now, { locked: true, priority: 3, force: true });
     } else {
-      const crouchMs = prop.bats >= (prop.def.batsBeforeSwat ?? 2) ? 620 : 460;
+      const crouchMs = prop.bats >= (prop.def.batsBeforeSwat ?? 2) ? 760 : 580;
       host.enter('crouch-prop', crouchMs, now, { locked: true, priority: 3, force: true });
       if (prop.bats === 0) {
         host.emitSpeciesEmote('curious', '#588976');

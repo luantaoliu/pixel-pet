@@ -106,12 +106,12 @@ export const tuxedoCatSkin: PetSkinDefinition = buildCatSkin(
   },
   BASE_TAILS,
   {
-    stand: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrmo', 'occlllllllllrro', '.occccccccrrro.', '..ooooooooooo..'],
+    stand: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrmo', 'occlllllllllrro', 'occcccccccrrro.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrmo', 'occlllllllllrro', 'occclllllllrrro', 'occcccccccrrrro', '.occooocccoooo.', '..ooooooooooo..'],
     sit: ['...oooooo...', '..ollllllo..', '.ollllllllo.', '.occllllllo.', 'occcclllllro', 'occcclllrrro', 'occcclllrrro', 'occcclllrrro', 'occccllrrrro', 'oooooooooooo'],
     sleep: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'occlllllllllrro', 'occcccccccrrrro', '.ooooooooooooo.', '...............'],
-    angry: ['...ooooooooo...', '..olllllllllo..', '.olllllllllllo.', 'olllllllllllllo', 'occlllllllllrro', 'occcrrrrrrrrrro', '.oo.ooooooo.oo.', '...............'],
-    stretch: ['........ooooooo.', '.......olllllllo', '.....ooolllllllo', '...oollllllllrro', '.oolllllllllrrro', 'occcccccccclrrro', 'ooooooooooooooo.', '................'],
+    angry: ['...ooooooooo...', '..olllllllllo..', '.olllllllllllo.', 'olllllllllllllo', 'occlllllllllrro', 'occcrrrrrrrrrro', '.ooooooooooooo.', '...............'],
+    stretch: ['........ooooooo.', '.......olllllllo', '.....ooolllllllo', '...oollllllllrro', '.oolllllllllrrro', 'occcccccccclrrro', 'ooccccccccclrrro', '.oooooooooooooo.'],
   }
 );
 
@@ -189,14 +189,14 @@ export const calicoCatSkin: PetSkinDefinition = buildCatSkin(
     puff: BASE_TAIL_PUFF,
   },
   {
-    stand: ['..ooooooooooo..', '.olmmmllbblllo.', 'olmmmmllbbblllo', 'olmmllllbbllrmo', 'olllllllllllrro', '.occcccrrrrrro.', '..ooooooooooo..'],
+    stand: ['..ooooooooooo..', '.olmmmllbblllo.', 'olmmmmllbbblllo', 'olmmllllbbllrmo', 'olllllllllllrro', 'occccccrrrrrro.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olmmmllbblllo.', 'olmmmmllbbblllo', 'olmmllllbbllrmo', 'olllllllllllrro', 'olllllllllrrrro', 'orrrrrrrrrrrrro', '.occooocccoooo.', '..ooooooooooo..'],
     sit: ['...oooooo...', '..ollllllo..', '.ommmlllllo.', '.ommllllbbo.', 'olllllllbbro', 'olllllllbrro', 'olllllllrrro', 'olclllllrrro', 'occccllrrrro', 'oooooooooooo'],
   }
 );
 
 // ---------------------------------------------------------------------------
-// 4 & 5. 正宗暹罗猫：海豹重点 (siamese-seal) & 蓝重点 (siamese-blue)
+// 4. 正宗暹罗猫：海豹重点 (siamese-seal)
 // ---------------------------------------------------------------------------
 
 function makeSiameseSkin(
@@ -238,10 +238,10 @@ function makeSiameseSkin(
     puff: ['..ooooo.', '.ommmmmo', 'ommmmmmo', 'ommmmmmo', 'ommmmmo.', '.omkmo..', '.okmo...', 'oklo....', 'ooo.....', '........'],
   };
   const bodies: QuadrupedBodyOverrides = {
-    stand: ['..ooooooooooo..', '.olkkkkkkklllo.', 'ollkkkkkkkllllo', 'olllllllllllklo', 'ollllllllllkklo', '.occccckkkkklo.', '..ooooooooooo..'],
+    stand: ['..ooooooooooo..', '.olkkkkkkklllo.', 'ollkkkkkkkllllo', 'olllllllllllklo', 'ollllllllllkklo', 'occcccckkkkklo.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olkkkkkkklllo.', 'ollkkkkkkkllllo', 'olllllllllllklo', 'ollllllllllkklo', 'olllllllllkkklo', 'okkkkkkkkkkkklo', '.ommooommmmooo.', '..ooooooooooo..'],
     sit: ['...oooooo...', '..ollllllo..', '.olkllllllo.', '.ollllllllo.', 'olllllllkklo', 'olllllllkklo', 'olllllllkklo', 'olclllllkklo', 'occccllkkklo', 'oooooooooooo'],
-    angry: ['...ooooooooo...', '..olkkkkklllo..', '.ollkkkkkklllo.', 'olllkkkkklllllo', 'olllllllllllklo', 'olllkkkkkkklklo', '.oo.ooooooo.oo.', '...............'],
+    angry: ['...ooooooooo...', '..olkkkkklllo..', '.ollkkkkkklllo.', 'olllkkkkklllllo', 'olllllllllllklo', 'olllkkkkkkklklo', '.ooooooooooooo.', '...............'],
   };
   // Authentic dark coal-miner socks on all 4 legs!
   return buildCatSkin(id, name, palette, head, tails, bodies, {
@@ -263,33 +263,14 @@ export const siameseSealSkin: PetSkinDefinition = makeSiameseSkin(
     c: '#fff8ec',
     p: '#7c574d',
     e: '#291d19',
-    y: '#7fd0ff',
+    y: '#6bb8eb',
     w: '#ffffff',
   },
-  '#48a9e6'
-);
-
-export const siameseBlueSkin: PetSkinDefinition = makeSiameseSkin(
-  'siamese-blue',
-  '蓝重点暹罗',
-  {
-    o: '#262b33',
-    l: '#edf0f2',
-    k: '#c5ccd4',
-    m: '#667180',
-    r: '#c5ccd4',
-    f: '#4f5866',
-    c: '#ffffff',
-    p: '#8d96a6',
-    e: '#262b33',
-    y: '#99d8ff',
-    w: '#ffffff',
-  },
-  '#58b4f0'
+  '#235789'
 );
 
 // ---------------------------------------------------------------------------
-// 6. 琥珀眼小黑猫 (Black Cat)
+// 5. 琥珀眼小黑猫 (Black Cat)
 // ---------------------------------------------------------------------------
 
 export const blackCatSkin: PetSkinDefinition = buildCatSkin(
@@ -327,7 +308,7 @@ export const silverCatSkin: PetSkinDefinition = buildCatSkin(
     e: '#252c31',
     w: '#ffffff',
   },
-  tabbyHead('#2e6f56', '#ffffff')
+  tabbyHead('#245c46', '#ffffff')
 );
 
 // ---------------------------------------------------------------------------
@@ -339,8 +320,8 @@ const RAG_OPEN = [
   '.opmo...ompo.',
   '.ompmoooompo.',
   'oommmlllmmmoo',
-  'olmmlllllmllo',
-  'olmmmlmlmmllo',
+  'olmmlllllmmlo',
+  'olmmllcllmmlo',
   'olclmmpmmlclo',
   '.occccecccco.',
   '..occccccco..',
@@ -371,8 +352,8 @@ export const ragdollCatSkin: PetSkinDefinition = buildCatSkin(
     angry: ['.............', 'oo.........oo', 'opmmooooommpo', RAG_OPEN[3], 'olmelmlmlemmo', 'olmeeelleemlo', ...RAG_OPEN.slice(6)],
     dizzy: [...RAG_OPEN.slice(0, 4), 'olelelllelelo', 'olmelmlmlemmo', ...RAG_OPEN.slice(6)],
     eyeAnchors: [
-      { x: 3, y: 4.5, width: 1.8, height: 1.8, pupilColor: '#4c8ec2', sparkleColor: '#ffffff' },
-      { x: 8, y: 4.5, width: 1.8, height: 1.8, pupilColor: '#4c8ec2', sparkleColor: '#ffffff' },
+      { x: 3, y: 4.5, width: 1.8, height: 1.8, pupilColor: '#274c77', sparkleColor: '#eef7ff' },
+      { x: 8, y: 4.5, width: 1.8, height: 1.8, pupilColor: '#274c77', sparkleColor: '#eef7ff' },
     ],
   },
   {
@@ -382,7 +363,7 @@ export const ragdollCatSkin: PetSkinDefinition = buildCatSkin(
     puff: BASE_TAIL_PUFF,
   },
   {
-    stand: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrro', 'ollllllllllrrro', '.occcccrrrrrro.', '..ooooooooooo..'],
+    stand: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrro', 'ollllllllllrrro', 'occccccrrrrrro.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrro', 'ollllllllllrrro', 'olllllllllrrrro', 'orrrrrrrrrrrrro', '.ommooommmmooo.', '..ooooooooooo..'],
     sit: ['...oooooo...', '..ollllllo..', '.ollllllllo.', '.ollllllllo.', 'olllllllllro', 'olllllllrrro', 'olllllllrrro', 'olclllllrrro', 'occccllrrrro', 'oooooooooooo'],
   }
@@ -393,7 +374,6 @@ export const catSkins: Readonly<Record<string, PetSkinDefinition>> = Object.free
   orange: orangeCatSkin,
   calico: calicoCatSkin,
   'siamese-seal': siameseSealSkin,
-  'siamese-blue': siameseBlueSkin,
   black: blackCatSkin,
   silver: silverCatSkin,
   ragdoll: ragdollCatSkin,

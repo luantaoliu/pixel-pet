@@ -4,6 +4,7 @@ import { registerBehavior } from '../src/behaviors/registry';
 import { PetBrain } from '../src/core/brain';
 import { ParticleSystem } from '../src/core/particle-system';
 import { PetPhysics } from '../src/core/physics';
+import { capturePosition, restorePosition } from '../src/core/pet-position';
 import { PropManager } from '../src/core/prop-manager';
 import { SoundEngine } from '../src/core/sound';
 import { builtinProps } from '../src/props/builtins';
@@ -95,6 +96,39 @@ function advance(
 }
 
 describe('PetBrain core interactions & physics', () => {
+  it('restores a pet relative to a resized perch after platform IDs change', () => {
+    const pet = new PetPhysics();
+    pet.perch(cardPlatform, 380);
+    pet.facing = 1;
+    const saved = capturePosition(pet, layoutWithCard);
+    const resized = { ...cardPlatform, id: 'new-id', left: 100, right: 500, y: 240 };
+    const layout = { ...layoutWithCard, platforms: [resized], allSurfaces: [resized, floor] };
+    const restored = new PetPhysics();
+    restorePosition(restored, layout, saved);
+    expect(restored).toMatchObject({ x: 200, y: 240, facing: 1, groundedSurfaceId: 'new-id' });
+  });
+
+  it('falls from the saved coordinates when the original platform is missing', () => {
+    const pet = new PetPhysics();
+    pet.perch(cardPlatform, 380);
+    const restored = new PetPhysics();
+    restorePosition(restored, layoutNoPlatform, capturePosition(pet, layoutWithCard));
+    expect(restored).toMatchObject({ mode: 'air', x: 380, y: 200, groundedSurfaceId: null });
+  });
+
+  it('emits warm-up emotes when affection crosses tiers without leaking across pets', () => {
+    const rigA = createRig();
+    const rigB = createRig();
+    rigA.brain.mood.affection = 0.42;
+    rigA.brain.adjustAffection(0.05);
+    expect(rigA.particles.particles.some(p => p.kind === 'emote' && p.text === '亲近 +1 ♥')).toBe(true);
+    expect(rigB.brain.mood.affection).toBe(0.35);
+
+    rigA.brain.mood.affection = 0.72;
+    rigA.brain.adjustAffection(0.05);
+    expect(rigA.particles.particles.some(p => p.kind === 'emote' && p.text === '♥♥♥')).toBe(true);
+  });
+
   it('prevents repeated hover re-triggering', () => {
     const rig = createRig();
     let t = 1000;
@@ -172,33 +206,28 @@ describe('PetBrain core interactions & physics', () => {
     const rig = createRig({ hour: 23 });
     const now = { t: 1000 };
     expect(rig.brain.triggerBehavior('nod-off', layoutWithCard, now.t)).toBe(true);
-    advance(rig, layoutWithCard, 1500, now);
+    advance(rig, layoutWithCard, 4200, now);
     const hasNightEmote = rig.particles.particles.some(
       p => p.kind === 'emote' && catSpecies.personality.emotes.lateNight.includes(p.text ?? '')
     );
     expect(hasNightEmote).toBe(true);
   });
 
-  it('tracks nearby moving cursor with gaze, but ignores distant or stale cursor', () => {
+  it('only tracks cursor with gaze during cursor-driven behaviors, not while idle', () => {
     const rig = createRig();
     const now = { t: 1000 };
     rig.physics.facing = -1;
 
-    // Distant cursor (> 260px away) should not lock gaze
-    rig.brain.onPointerTrack(rig.physics.x + 500, rig.physics.y, now.t);
+    // While idle, moving cursor nearby should not force eye tracking
+    rig.brain.onPointerTrack(rig.physics.x + 120, rig.physics.y - 20, now.t);
     rig.brain.step(1 / 60, now.t, layoutWithCard);
     expect(rig.brain.gaze).toBe(0);
 
-    // Nearby recently moved cursor attracts gaze
+    // During a cursor-driven behavior (seek-attention), pet looks toward cursor
     now.t += 100;
-    rig.brain.onPointerTrack(rig.physics.x + 120, rig.physics.y - 20, now.t);
+    rig.brain.enter('seek-attention', 2000, now.t, { force: true });
     rig.brain.step(1 / 60, now.t, layoutWithCard);
     expect(rig.brain.gaze).toBe(1);
-
-    // After cursor stays still > 2.2s, gaze relaxes instead of locking forever
-    now.t += 2600;
-    rig.brain.step(1 / 60, now.t, layoutWithCard);
-    expect([-1, 0, 1]).toContain(rig.brain.gaze);
   });
 
   it('triggers teaser-wand cursor pounce when wiggling cursor nearby', () => {
@@ -294,5 +323,293 @@ describe('PetBrain core interactions & physics', () => {
     // Bottom row of head region (y = 17, x = 2..13) should contain ear/outline pixels from flipped head
     const bottomHeadSlice = belly[17].slice(2, 14);
     expect(bottomHeadSlice.replace(/\./g, '').length).toBeGreaterThan(0);
+  });
+
+  it('moves horizontally during wander instead of walking in place, and respects custom durations', () => {
+    const physics = new PetPhysics();
+    const props = new PropManager();
+    const particles = new ParticleSystem();
+    const brain = new PetBrain(catSpecies, physics, props, particles, {
+      durations: { stretch: 4200 },
+    });
+    physics.perch(cardPlatform, 400);
+    const rig = { physics, props, particles, brain };
+    const now = { t: 1000 };
+
+    brain.enter('stretch', 1400, now.t, { force: true });
+    expect(brain.slotUntil - brain.slotStartedAt).toBe(4200);
+
+    const startX = physics.x;
+    brain.triggerBehavior('wander', layoutWithCard, now.t);
+    advance(rig, layoutWithCard, 600, now);
+    expect(Math.abs(physics.x - startX)).toBeGreaterThan(15);
+  });
+
+  it('scales sustained durations and walk pace by speed while keeping snappy reactions crisp', () => {
+    const slowPhysics = new PetPhysics();
+    const slowBrain = new PetBrain(catSpecies, slowPhysics, new PropManager(), new ParticleSystem(), { speed: 0.5 });
+    slowPhysics.perch(cardPlatform, 400);
+
+    // Calm/sustained activity duration doubles at speed 0.5
+    slowBrain.enter('groom', 3000, 1000, { force: true });
+    expect(slowBrain.slotUntil - slowBrain.slotStartedAt).toBe(6000);
+
+    // Snappy reaction stays crisp and unstretched
+    slowBrain.enter('boing', 520, 1000, { force: true });
+    expect(slowBrain.slotUntil - slowBrain.slotStartedAt).toBe(520);
+  });
+
+  it('triggers knead (4-frame), shake-off, and scratch-ear behaviors with expressive poses', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+
+    expect(rig.brain.triggerBehavior('knead', layoutWithCard, now.t)).toBe(true);
+    expect(rig.brain.activity).toBe('knead');
+    const kneadPoses = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      now.t += 220;
+      rig.brain.step(1 / 60, now.t, layoutWithCard);
+      kneadPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(kneadPoses.has('knead1')).toBe(true);
+    expect(kneadPoses.has('knead2')).toBe(true);
+    expect(kneadPoses.has('knead3')).toBe(true);
+    expect(kneadPoses.has('knead4')).toBe(true);
+
+    expect(rig.brain.triggerBehavior('scratch-ear', layoutWithCard, now.t)).toBe(true);
+    expect(rig.brain.activity).toBe('scratch-ear');
+    const scratchPoses = new Set<string>();
+    for (let i = 0; i < 6; i++) {
+      now.t += 120;
+      rig.brain.step(1 / 60, now.t, layoutWithCard);
+      scratchPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(scratchPoses.has('scratch1')).toBe(true);
+    expect(scratchPoses.has('scratch2')).toBe(true);
+
+    expect(rig.brain.triggerBehavior('shake-off', layoutWithCard, now.t)).toBe(true);
+    expect(rig.brain.activity).toBe('shake-off');
+    const seen = advance(rig, layoutWithCard, 1200, now);
+    expect(seen.has('shake-off')).toBe(true);
+  });
+
+  it('transitions held drag smoothly from brief startle to steady limp hang without 2-frame ping-pong', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    rig.physics.mode = 'held';
+    rig.brain.onDragStart(now.t);
+    expect(rig.brain.resolveVisual(now.t + 100).pose).toBe('held1');
+
+    // Rapid downward drag stretches the cat vertically and tilts horizontally
+    rig.brain.onDragMove(320, 260);
+    expect(rig.physics.squash.target).toBeGreaterThan(1.1);
+    expect(Math.abs(rig.physics.tilt.target)).toBeGreaterThan(5);
+
+    // After initial startle window, holding settles steadily in held2 (no back-and-forth flicker)
+    const steadyPoses = new Set<string>();
+    for (let i = 0; i < 10; i++) {
+      now.t += 180;
+      rig.brain.step(1 / 60, now.t, layoutWithCard);
+      if (now.t - 1000 >= 450) {
+        steadyPoses.add(rig.brain.resolveVisual(now.t).pose);
+      }
+    }
+    expect(rig.physics.squash.target).toBeGreaterThan(1.1);
+    expect([...steadyPoses]).toEqual(['held2']);
+  });
+
+  it('cycles smoothly through all 6 walk frames during wander', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    expect(rig.brain.triggerBehavior('wander', layoutWithCard, now.t)).toBe(true);
+    const poses = new Set<string>();
+    for (let i = 0; i < 18; i++) {
+      now.t += 55;
+      poses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    for (const expected of ['walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6']) {
+      expect(poses.has(expected)).toBe(true);
+    }
+  });
+
+  it('interrupts active prop-chasing walk immediately when triggerBehavior is called, while newly dropped props can interrupt long sunbathe', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    const yarn = rig.props.spawn(layoutWithCard, 'yarn', rig.physics.x - 240)!;
+    yarn.phase = 'grounded';
+    yarn.surfaceId = cardPlatform.id;
+    yarn.y = cardPlatform.y;
+
+    // Cat starts walking toward the grounded yarn
+    advance(rig, layoutWithCard, 200, now);
+    expect(rig.brain.activity).toBe('chase-prop');
+
+    // User clicks an action button: knead must take over immediately without old yarn hijacking it back
+    expect(rig.brain.triggerBehavior('knead', layoutWithCard, now.t)).toBe(true);
+    advance(rig, layoutWithCard, 400, now);
+    expect(rig.brain.activity).toBe('knead');
+
+    // Long sunbathe (26~40s) stays cozy until a NEW prop arrives to interrupt it
+    expect(rig.brain.triggerBehavior('sunbathe', layoutWithCard, now.t)).toBe(true);
+    expect(rig.brain.slotUntil - rig.brain.slotStartedAt).toBeGreaterThanOrEqual(25000);
+    advance(rig, layoutWithCard, 500, now);
+    expect(rig.brain.activity).toBe('sunbathe');
+
+    const freshFish = rig.props.spawn(layoutWithCard, 'fish', rig.physics.x - 100)!;
+    freshFish.phase = 'grounded';
+    freshFish.surfaceId = cardPlatform.id;
+    freshFish.y = cardPlatform.y;
+    advance(rig, layoutWithCard, 200, now);
+    expect(rig.brain.activity).not.toBe('sunbathe');
+  });
+
+  it('plays multi-stage yawn and long sunbathe without removed ekekek behavior', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+
+    expect(rig.brain.triggerBehavior('ekekek', layoutWithCard, now.t)).toBe(false);
+
+    expect(rig.brain.triggerBehavior('yawn', layoutWithCard, now.t)).toBe(true);
+    const yawnPoses = new Set<string>();
+    for (let i = 0; i < 45; i++) {
+      now.t += 90;
+      rig.brain.step(0.09, now.t, layoutWithCard);
+      yawnPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(yawnPoses.has('yawn1')).toBe(true);
+    expect(yawnPoses.has('yawn2')).toBe(true);
+
+    expect(rig.brain.triggerBehavior('sunbathe', layoutWithCard, now.t)).toBe(true);
+    const sunPoses = new Set<string>();
+    for (let i = 0; i < 45; i++) {
+      now.t += 180;
+      rig.brain.step(0.18, now.t, layoutWithCard);
+      sunPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(sunPoses.has('sunbathe1')).toBe(true);
+    expect(sunPoses.has('sunbathe2')).toBe(true);
+  });
+
+  it('falls naturally without teleporting to floor when hiding a shelf with active props or mid-jump', () => {
+    // Case A: hiding shelf while chasing a prop must NOT snap physics.y to floor during coyote hover
+    const rigA = createRig();
+    const nowA = { t: 1000 };
+    const yarn = rigA.props.spawn(layoutWithCard, 'yarn', rigA.physics.x - 180)!;
+    yarn.phase = 'grounded';
+    yarn.surfaceId = cardPlatform.id;
+    yarn.y = cardPlatform.y;
+    advance(rigA, layoutWithCard, 120, nowA);
+    expect(rigA.brain.activity).toBe('chase-prop');
+    expect(rigA.physics.y).toBe(cardPlatform.y);
+
+    // Shelf disappears! Over the next 150ms (coyote hover), pet must remain near y=200, NOT jump to y=720
+    advance(rigA, layoutNoPlatform, 150, nowA);
+    expect(rigA.physics.y).toBeLessThan(260);
+    // And after gravity completes, it lands smoothly on the floor (not teleported in 1 frame)
+    let landedOnFloor = false;
+    for (let i = 0; i < 120; i++) {
+      advance(rigA, layoutNoPlatform, 20, nowA);
+      if (rigA.physics.groundedSurfaceId === floor.id && rigA.physics.y === floor.y) {
+        landedOnFloor = true;
+        break;
+      }
+    }
+    expect(landedOnFloor).toBe(true);
+
+    // Case B: hiding target shelf mid-jump (arc mode) must fall smoothly instead of teleporting to floor
+    const rigB = createRig();
+    const nowB = { t: 1000 };
+    rigB.physics.perch(floor, 420);
+    rigB.physics.launchArcJump(cardPlatform, 460, false, 1);
+    // Advance until just past arc completion with cardPlatform removed
+    const dt = 1 / 60;
+    let sawMidAirFallAfterArc = false;
+    for (let i = 0; i < 65; i++) {
+      nowB.t += dt * 1000;
+      rigB.physics.step(dt, layoutNoPlatform);
+      if (rigB.physics.mode === 'air' && rigB.physics.y < 420) {
+        sawMidAirFallAfterArc = true;
+        break;
+      }
+    }
+    expect(sawMidAirFallAfterArc).toBe(true);
+  });
+
+  it('keeps yawn grounded at the butt and all non-boxPeek poses as single connected silhouettes', () => {
+    for (const [pose, grid] of Object.entries(catSpecies.frames)) {
+      if (!grid || pose === 'boxPeek') continue;
+      const h = grid.length;
+      const w = grid[0].length;
+      const visited = Array.from({ length: h }, () => Array<boolean>(w).fill(false));
+      let comps = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (grid[y][x] !== '.' && !visited[y][x]) {
+            comps++;
+            const q: Array<[number, number]> = [[x, y]];
+            visited[y][x] = true;
+            while (q.length) {
+              const [cx, cy] = q.shift()!;
+              for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const nx = cx + dx;
+                const ny = cy + dy;
+                if (nx >= 0 && nx < w && ny >= 0 && ny < h && !visited[ny][nx] && grid[ny][nx] !== '.') {
+                  visited[ny][nx] = true;
+                  q.push([nx, ny]);
+                }
+              }
+            }
+          }
+        }
+      }
+      expect(comps, `pose "${pose}" should be 1 connected silhouette`).toBe(1);
+    }
+
+    // Yawn poses must keep both front legs AND seated butt grounded on row 17 (x >= 20)
+    for (const pose of ['yawn1', 'yawn2'] as const) {
+      const bottom = catSpecies.frames[pose]![17];
+      expect(bottom.slice(11, 23)).toBe('oooooooooooo');
+    }
+  });
+
+  it('hops into a cardboard box shelter and pops out when user pokes the box', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    const box = rig.props.spawn(layoutWithCard, 'box', rig.physics.x + 12)!;
+    box.phase = 'grounded';
+    box.surfaceId = cardPlatform.id;
+    box.y = cardPlatform.y;
+
+    const seen = advance(rig, layoutWithCard, 600, now);
+    expect(seen.has('box-hide')).toBe(true);
+    expect(rig.brain.resolveVisual(now.t).pose).toBe('boxPeek');
+
+    expect(rig.brain.onShelterPoke(box.uid, now.t)).toBe(true);
+    expect(rig.brain.activity).toBe('boing');
+    expect(box.phase).toBe('consumed');
+  });
+
+  it('nudges a water cup toward the platform edge until it tumbles off and shatters', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+    rig.physics.perch(cardPlatform, cardPlatform.right - 120);
+    const cup = rig.props.spawn(layoutWithCard, 'cup', cardPlatform.right - 60)!;
+    cup.phase = 'grounded';
+    cup.surfaceId = cardPlatform.id;
+    cup.y = cardPlatform.y;
+
+    let shattered = false;
+    for (let i = 0; i < 360; i++) {
+      now.t += 1000 / 60;
+      rig.props.step(1 / 60, now.t, layoutWithCard, false, {
+        onShatter() {
+          shattered = true;
+        },
+      });
+      rig.brain.step(1 / 60, now.t, layoutWithCard);
+      const land = rig.physics.step(1 / 60, layoutWithCard);
+      if (land) rig.brain.onLand(land, now.t, layoutWithCard);
+    }
+    expect(shattered).toBe(true);
   });
 });
