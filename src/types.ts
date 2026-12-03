@@ -491,6 +491,8 @@ export interface PetOptions {
   ignore?: string;
   /** 挂载容器：默认挂载到 `document.body` 全屏活动；传具体元素或选择器则限制在该容器内活动 */
   container?: HTMLElement | string;
+  /** 传 `container` 时，容器从 DOM 移除后是否自动销毁（默认 `true`）；设为 `false` 时移除期间自动暂停，重新插回 DOM（如 `<keep-alive>`）自动恢复 */
+  autoDestroy?: boolean;
   /** 初始水平坐标（px）；多只宠物同屏时可错开站位，不传会自动错开 */
   initialX?: number;
   /** 定时随机掉落小道具配置（默认开启） */
@@ -513,7 +515,7 @@ export interface PetOptions {
   durations?: Partial<Record<PetActivity, number | [number, number]>>;
   /** 自主切换下一个行为的间隔区间（ms，默认 `[8500, 16000]`） */
   decisionInterval?: [number, number];
-  /** 宠物覆盖层 `z-index` 层级（默认 `40`） */
+  /** 宠物覆盖层 `z-index` 层级（默认 `1000`） */
   zIndex?: number;
   /** 物种切换回调 */
   onSpeciesChange?: (speciesId: string) => void;

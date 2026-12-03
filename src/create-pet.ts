@@ -84,13 +84,21 @@ interface PropDragState {
   moved: boolean;
 }
 
+/** Tracks live instances by explicit `petId` so HMR / repeated mounts replace instead of stacking duplicate pets. */
+const activePetsById = new Map<string, PetController>();
+
 /**
  * 创建并挂载一只像素宠物到页面上（框架无关，原生 JS / Vue / React 均可直接使用）。
  * 多次调用 `createPet()` 即可同屏养多只宠物，它们会自动互相感知并触发双宠互动。
+ * 若传入相同 `petId`，会自动销毁旧的同 ID 实例避免重复叠加。
  */
 export function createPet(options: PetOptions = {}): PetController {
   registerBuiltins();
   ensureStylesInjected();
+
+  if (options.petId) {
+    activePetsById.get(options.petId)?.destroy();
+  }
 
   const initialResolved = resolveSpeciesAndSkin(options.species ?? 'cat', options.skin);
   if (!initialResolved) {
@@ -100,6 +108,7 @@ export function createPet(options: PetOptions = {}): PetController {
   let activeSpecies: PetSpeciesDefinition = initialResolved.species;
   let activeSkin: PetSkinDefinition | null = initialResolved.skin;
   let destroyed = false;
+  let controller: PetController | null = null;
 
   const localStage = resolveContainer(options.container);
   const isLocalMode = !!localStage;
@@ -118,7 +127,8 @@ export function createPet(options: PetOptions = {}): PetController {
 
   const contextMenuEnabled = options.contextMenu ?? false;
   const watchTypingEnabled = options.watchTyping ?? true;
-  const zIndex = options.zIndex ?? 40;
+  const autoDestroy = options.autoDestroy ?? true;
+  const zIndex = options.zIndex ?? 1000;
 
   const getDisplayName = (): string => activeSkin?.name ?? activeSpecies.name;
   const getCanvasWidth = (): number => activeSpecies.grid.width * activeSpecies.pixelSize;
@@ -202,6 +212,8 @@ export function createPet(options: PetOptions = {}): PetController {
   let mediaQuery: MediaQueryList | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let mutationObserver: MutationObserver | null = null;
+  let detachObserver: MutationObserver | null = null;
+  let containerWasConnected = !!(localStage && localStage.isConnected);
   let mutationSyncQueued = false;
   let unsubscribePlatforms: (() => void) | null = null;
   let peerHandle: { id: string; unregister: () => void } | null = null;
@@ -579,6 +591,26 @@ export function createPet(options: PetOptions = {}): PetController {
 
   function tick(now: number): void {
     if (destroyed) return;
+
+    // Auto-handle container unmount or <keep-alive> detachment cleanly
+    if (localStage) {
+      if (localStage.isConnected) {
+        containerWasConnected = true;
+      } else if (containerWasConnected) {
+        if (autoDestroy) {
+          destroy();
+          return;
+        }
+        // Paused while detached (e.g. Vue <keep-alive>); resume automatically once re-attached
+        lastFrameTime = 0;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+    } else if (autoDestroy && stageEl && !stageEl.isConnected) {
+      destroy();
+      return;
+    }
+
     rafId = requestAnimationFrame(tick);
 
     const dt = lastFrameTime ? clamp((now - lastFrameTime) / 1000, 0, 0.033) : 0.016;
@@ -1049,10 +1081,14 @@ export function createPet(options: PetOptions = {}): PetController {
     peerHandle?.unregister();
     resizeObserver?.disconnect();
     mutationObserver?.disconnect();
+    detachObserver?.disconnect();
     unsubscribePlatforms?.();
     soundEngine.destroy();
     particles.clear();
     propManager.clear();
+    if (options.petId && controller && activePetsById.get(options.petId) === controller) {
+      activePetsById.delete(options.petId);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1146,6 +1182,18 @@ export function createPet(options: PetOptions = {}): PetController {
         attributes: true,
         attributeFilter: ['data-pet-platform', 'data-pet-ignore', 'class', 'style'],
       });
+
+      if (isLocalMode && autoDestroy && document.body) {
+        detachObserver = new MutationObserver(() => {
+          if (!localStage) return;
+          if (localStage.isConnected) {
+            containerWasConnected = true;
+          } else if (containerWasConnected) {
+            destroy();
+          }
+        });
+        detachObserver.observe(document.body, { childList: true, subtree: true });
+      }
     }
 
     unsubscribePlatforms = registry.subscribe(() => {
@@ -1196,7 +1244,7 @@ export function createPet(options: PetOptions = {}): PetController {
     rafId = requestAnimationFrame(tick);
   }
 
-  return {
+  controller = {
     walk,
     jump,
     home,
@@ -1215,4 +1263,10 @@ export function createPet(options: PetOptions = {}): PetController {
     getState,
     destroy,
   };
+
+  if (options.petId) {
+    activePetsById.set(options.petId, controller);
+  }
+
+  return controller;
 }

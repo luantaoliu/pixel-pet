@@ -62,6 +62,28 @@ describe('Multi-Pet PetHub, Scoped PlatformRegistry & SoundEngine', () => {
     expect(globalPetHub.peerCount).toBe(0);
   });
 
+  it('deduplicates repeated createPet calls with the same petId while keeping distinct petIds independent', () => {
+    const first = createPet({ petId: 'dup-cat', skin: 'tuxedo' });
+    expect(globalPetHub.peerCount).toBe(1);
+
+    // Calling again with the same petId replaces the previous instance automatically (prevents HMR/remount stacking)
+    const replaced = createPet({ petId: 'dup-cat', skin: 'orange' });
+    expect(globalPetHub.peerCount).toBe(1);
+    expect(replaced.getState().skinId).toBe('orange');
+
+    // A different petId coexists cleanly for multi-pet encounters
+    const second = createPet({ petId: 'other-cat', skin: 'calico' });
+    expect(globalPetHub.peerCount).toBe(2);
+
+    // Destroying the already-replaced first handle is a safe no-op and must not remove the replacement
+    first.destroy();
+    expect(globalPetHub.peerCount).toBe(2);
+
+    replaced.destroy();
+    second.destroy();
+    expect(globalPetHub.peerCount).toBe(0);
+  });
+
   it('SoundEngine safely no-ops when muted or without Web Audio API', () => {
     const sound = new SoundEngine(false, 0.4);
     expect(() => sound.play('boing')).not.toThrow();

@@ -9,5 +9,5 @@
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "playground/**/*.ts"]
+  "include": ["src/**/*.ts", "playground/**/*.ts", "types-internal/**/*.d.ts"]
 }
