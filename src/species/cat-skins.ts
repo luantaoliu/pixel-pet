@@ -118,7 +118,7 @@ export const tuxedoCatSkin: PetSkinDefinition = buildCatSkin(
   {
     stand: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrmo', 'occlllllllllrro', 'occcccccccrrro.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrmo', 'occlllllllllrro', 'occclllllllrrro', 'occcccccccrrrro', '.occooocccoooo.', '..ooooooooooo..'],
-    sit: ['...oooooo...', '..ollllllo..', '.ollllllllo.', '.occllllllo.', 'occcclllllro', 'occcclllrrro', 'occcclllrrro', 'occcclllrrro', 'occccllrrrro', 'oooooooooooo'],
+    sit: ['..ooooo.....', '.olllllo....', '.ollllllo...', '.occlllllo..', '.occccllllo.', '.occcclllro.', '.occccllrroo', '.occcclrrrro', '.occcclrrro.', '..oooooooo..'],
     sleep: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'occlllllllllrro', 'occcccccccrrrro', '.ooooooooooooo.', '...............'],
     angry: ['...ooooooooo...', '..olllllllllo..', '.olllllllllllo.', 'olllllllllllllo', 'occlllllllllrro', 'occcrrrrrrrrrro', '.ooooooooooooo.', '...............'],
     stretch: ['........ooooooo.', '.......olllllllo', '.....ooolllllllo', '...oollllllllrro', '.oolllllllllrrro', 'occcccccccclrrro', 'ooccccccccclrrro', '.oooooooooooooo.'],
@@ -203,7 +203,7 @@ export const calicoCatSkin: PetSkinDefinition = buildCatSkin(
   {
     stand: ['..ooooooooooo..', '.olmmmllbblllo.', 'olmmmmllbbblllo', 'olmmllllbbllrmo', 'olllllllllllrro', 'occccccrrrrrro.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olmmmllbblllo.', 'olmmmmllbbblllo', 'olmmllllbbllrmo', 'olllllllllllrro', 'olllllllllrrrro', 'orrrrrrrrrrrrro', '.occooocccoooo.', '..ooooooooooo..'],
-    sit: ['...oooooo...', '..ollllllo..', '.ommmlllllo.', '.ommllllbbo.', 'olllllllbbro', 'olllllllbrro', 'olllllllrrro', 'olclllllrrro', 'occccllrrrro', 'oooooooooooo'],
+    sit: ['..ooooo.....', '.olllllo....', '.ommmlllo...', '.ommlllbbo..', '.olllllbbro.', '.olllllbrro.', '.ollcllrrroo', '.olccclrrrro', '.occcclrrro.', '..oooooooo..'],
   }
 );
 
@@ -254,7 +254,7 @@ function makeSiameseSkin(
   const bodies: QuadrupedBodyOverrides = {
     stand: ['..ooooooooooo..', '.olkkkkkkklllo.', 'ollkkkkkkkllllo', 'olllllllllllklo', 'ollllllllllkklo', 'occcccckkkkklo.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olkkkkkkklllo.', 'ollkkkkkkkllllo', 'olllllllllllklo', 'ollllllllllkklo', 'olllllllllkkklo', 'okkkkkkkkkkkklo', '.ommooommmmooo.', '..ooooooooooo..'],
-    sit: ['...oooooo...', '..ollllllo..', '.olkllllllo.', '.ollllllllo.', 'olllllllkklo', 'olllllllkklo', 'olllllllkklo', 'olclllllkklo', 'occccllkkklo', 'oooooooooooo'],
+    sit: ['..ooooo.....', '.olllllo....', '.olkllllo...', '.olllllllo..', '.olllllkklo.', '.olllllkklo.', '.ollcllkkloo', '.olccclkkklo', '.occcclkklo.', '..oooooooo..'],
     angry: ['...ooooooooo...', '..olkkkkklllo..', '.ollkkkkkklllo.', 'olllkkkkklllllo', 'olllllllllllklo', 'olllkkkkkkklklo', '.ooooooooooooo.', '...............'],
   };
   // Authentic dark coal-miner socks on all 4 legs!
@@ -381,7 +381,7 @@ export const ragdollCatSkin: PetSkinDefinition = buildCatSkin(
   {
     stand: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrro', 'ollllllllllrrro', 'occccccrrrrrro.', '..ooooooooooo..'],
     loaf: ['..ooooooooooo..', '.olllllllllllo.', 'olllllllllllllo', 'olllllllllllrro', 'ollllllllllrrro', 'olllllllllrrrro', 'orrrrrrrrrrrrro', '.ommooommmmooo.', '..ooooooooooo..'],
-    sit: ['...oooooo...', '..ollllllo..', '.ollllllllo.', '.ollllllllo.', 'olllllllllro', 'olllllllrrro', 'olllllllrrro', 'olclllllrrro', 'occccllrrrro', 'oooooooooooo'],
+    sit: ['..ooooo.....', '.olllllo....', '.ollllllo...', '.olllllllo..', '.olllllllro.', '.ollllllrro.', '.ollcllrrroo', '.olccclrrrro', '.occcclrrro.', '..oooooooo..'],
   }
 );
 

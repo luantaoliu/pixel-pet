@@ -176,7 +176,7 @@ describe('PetBrain core interactions & physics', () => {
       expect(rig.physics.groundedSurfaceId).toBe('__floor__');
       if (seen.has('dizzy')) {
         sawCrash = true;
-        expect(seen.has('groom')).toBe(true);
+        expect(seen.has('sit')).toBe(true);
       } else {
         sawSafe = true;
       }
@@ -186,13 +186,13 @@ describe('PetBrain core interactions & physics', () => {
     expect(sawCrash).toBe(true);
   });
 
-  it('executes zoomies and brakes into calm save-face groom', () => {
+  it('executes zoomies and brakes into calm save-face sit', () => {
     const rig = createRig();
     const now = { t: 1000 };
     expect(rig.brain.triggerBehavior('zoomies', layoutWithCard, now.t)).toBe(true);
     const seen = advance(rig, layoutWithCard, 4000, now);
     expect(seen.has('zoomies')).toBe(true);
-    expect(seen.has('groom')).toBe(true);
+    expect(seen.has('sit')).toBe(true);
   });
 
   it('emits colorful confetti on react("celebrate")', () => {
@@ -263,7 +263,7 @@ describe('PetBrain core interactions & physics', () => {
     rig.props.dragTo(wand, x + 2, y, now.t);
     advance(rig, layoutWithCard, 2200, now);
     expect(rig.brain.propScores.play).toBeLessThan(rig.brain.propScores.leave);
-    expect(rig.brain.activity).toBe('groom');
+    expect(rig.brain.activity).toBe('sit');
     rig.props.dragTo(wand, x + 12, y, now.t);
     advance(rig, layoutWithCard, 300, now);
     expect(rig.brain.resolveVisual(now.t).pose).toBe('swat');
@@ -351,7 +351,7 @@ describe('PetBrain core interactions & physics', () => {
     slowPhysics.perch(cardPlatform, 400);
 
     // Calm/sustained activity duration doubles at speed 0.5
-    slowBrain.enter('groom', 3000, 1000, { force: true });
+    slowBrain.enter('sit', 3000, 1000, { force: true });
     expect(slowBrain.slotUntil - slowBrain.slotStartedAt).toBe(6000);
 
     // Snappy reaction stays crisp and unstretched
@@ -390,8 +390,15 @@ describe('PetBrain core interactions & physics', () => {
 
     expect(rig.brain.triggerBehavior('shake-off', layoutWithCard, now.t)).toBe(true);
     expect(rig.brain.activity).toBe('shake-off');
-    const seen = advance(rig, layoutWithCard, 1200, now);
-    expect(seen.has('shake-off')).toBe(true);
+    const shakePoses = new Set<string>();
+    for (let i = 0; i < 24; i++) {
+      now.t += 55;
+      rig.brain.step(0.055, now.t, layoutWithCard);
+      shakePoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(shakePoses.has('shake1')).toBe(true);
+    expect(shakePoses.has('shake2')).toBe(true);
+    expect(shakePoses.has('shake3')).toBe(true);
   });
 
   it('transitions held drag smoothly from brief startle to steady limp hang without 2-frame ping-pong', () => {
@@ -591,11 +598,66 @@ describe('PetBrain core interactions & physics', () => {
       expect(comps, `pose "${pose}" should be 1 connected silhouette`).toBe(1);
     }
 
-    // Yawn poses must keep both front legs AND seated butt grounded on row 17 (x >= 20)
+    // Yawn poses must keep both front legs (flush at x=12) AND rounded seated butt grounded on row 17
     for (const pose of ['yawn1', 'yawn2'] as const) {
       const bottom = catSpecies.frames[pose]![17];
-      expect(bottom.slice(11, 23)).toBe('oooooooooooo');
+      expect(bottom.slice(12, 21)).toBe('ooooooooo');
+      // No stray front-leg pixel sticking out to the left at x=11
+      expect(bottom[11]).toBe('.');
     }
+  });
+
+  it('removes groom and beg, plays slower sneeze, and runs multi-minute curl-ball with probabilistic disturbance', () => {
+    const rig = createRig();
+    const now = { t: 1000 };
+
+    // Groom and beg have been removed from built-in behaviors
+    expect(rig.brain.triggerBehavior('groom', layoutWithCard, now.t)).toBe(false);
+    expect(rig.brain.triggerBehavior('beg', layoutWithCard, now.t)).toBe(false);
+
+    // Sneeze is unhurried (3600ms) and cycles through inhale -> deep inhale -> explosive recoil
+    expect(rig.brain.triggerBehavior('sneeze', layoutWithCard, now.t)).toBe(true);
+    expect(rig.brain.slotUntil - rig.brain.slotStartedAt).toBe(3600);
+    const sneezePoses = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      now.t += 90;
+      rig.brain.step(0.09, now.t, layoutWithCard);
+      sneezePoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(sneezePoses.has('sneeze1')).toBe(true);
+    expect(sneezePoses.has('sneeze2')).toBe(true);
+    expect(sneezePoses.has('sneeze3')).toBe(true);
+
+    // Curl-ball lasts 3~6 minutes (>= 180s) and visits all 3 gentle breathing/tail-curl frames
+    expect(rig.brain.triggerBehavior('curl-ball', layoutWithCard, now.t)).toBe(true);
+    expect(rig.brain.slotUntil - rig.brain.slotStartedAt).toBeGreaterThanOrEqual(180_000);
+    const curlPoses = new Set<string>();
+    for (let i = 0; i < 45; i++) {
+      now.t += 200;
+      rig.brain.step(0.2, now.t, layoutWithCard);
+      curlPoses.add(rig.brain.resolveVisual(now.t).pose);
+    }
+    expect(curlPoses.has('curl1')).toBe(true);
+    expect(curlPoses.has('curl2')).toBe(true);
+    expect(curlPoses.has('curl3')).toBe(true);
+
+    // Probabilistic disturbance: a fresh toy or tap sometimes wakes the curled cat and sometimes gets slept through
+    let sawSleptThrough = false;
+    let sawWokeUp = false;
+    for (let trial = 0; trial < 35 && !(sawSleptThrough && sawWokeUp); trial++) {
+      const r = createRig();
+      const clock = { t: 1000 };
+      expect(r.brain.triggerBehavior('curl-ball', layoutWithCard, clock.t)).toBe(true);
+      const yarn = r.props.spawn(layoutWithCard, 'yarn', r.physics.x - 90)!;
+      yarn.phase = 'grounded';
+      yarn.surfaceId = cardPlatform.id;
+      yarn.y = cardPlatform.y;
+      advance(r, layoutWithCard, 250, clock);
+      if (r.brain.activity === 'curl-ball') sawSleptThrough = true;
+      else sawWokeUp = true;
+    }
+    expect(sawSleptThrough).toBe(true);
+    expect(sawWokeUp).toBe(true);
   });
 
   it('hops into a cardboard box shelter and pops out when user pokes the box', () => {

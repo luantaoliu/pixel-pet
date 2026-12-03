@@ -47,6 +47,8 @@ export class PropAI {
   private attackExecuted = false;
   private nextEatBiteAt = 0;
   private pushDir: -1 | 1 = 1;
+  private curlIgnoredPropUids = new Set<number>();
+  private curlDragIgnoreUntil = 0;
 
   constructor(
     private readonly physics: PetPhysics,
@@ -118,6 +120,9 @@ export class PropAI {
     for (const prop of this.props.props) {
       if (prop.phase === 'consumed' || prop.phase === 'swatted') continue;
       if (suppressedPropUids && prop.phase !== 'dragged' && suppressedPropUids.has(prop.uid)) continue;
+      if (host.activity === 'curl-ball' && prop.phase !== 'dragged' && this.curlIgnoredPropUids.has(prop.uid)) {
+        continue;
+      }
       if (prop.phase === 'carried') {
         this.bestPropScore = 1;
         return prop;
@@ -160,6 +165,9 @@ export class PropAI {
     suppressedPropUids?: ReadonlySet<number>
   ): boolean {
     const act = host.activity;
+    if (act !== 'curl-ball' && this.curlIgnoredPropUids.size > 0) {
+      this.curlIgnoredPropUids.clear();
+    }
     const targetProp = this.selectTarget(host, now, suppressedPropUids);
 
     if (
@@ -183,7 +191,7 @@ export class PropAI {
           act === 'push-prop' ||
           act === 'box-hide'
         ) {
-          host.enter(host.species.temperament.pride > 0.5 ? 'groom' : 'sit', 1500, now, {
+          host.enter('sit', 2000, now, {
             priority: 1,
             force: true,
           });
@@ -191,6 +199,28 @@ export class PropAI {
         }
       }
       return false;
+    }
+
+    // Deeply curled fur-ball nap: props do NOT always disturb the cat!
+    if (act === 'curl-ball') {
+      if (targetProp.phase === 'dragged') {
+        if (now < this.curlDragIgnoreUntil) return false;
+        if (Math.random() >= 0.55) {
+          this.curlDragIgnoreUntil = now + 3600;
+          this.physics.squash.impulse(0.35);
+          this.particles.emitEmote(this.physics.x, this.physics.y - 54, '呼…', '#7b8c82');
+          return false;
+        }
+      } else {
+        const wakeChance = targetProp.def.kind === 'treat' ? 0.65 : 0.35;
+        if (Math.random() >= wakeChance) {
+          this.curlIgnoredPropUids.add(targetProp.uid);
+          this.physics.squash.impulse(0.3);
+          this.particles.emitEmote(this.physics.x, this.physics.y - 54, '呼…', '#7b8c82');
+          return false;
+        }
+      }
+      this.curlIgnoredPropUids.clear();
     }
 
     if (act === 'sulk' && targetProp.def.kind === 'treat') {
@@ -336,7 +366,7 @@ export class PropAI {
       }
       if (now >= host.slotUntil) {
         this.activePropUid = null;
-        host.enter(host.species.temperament.pride > 0.5 ? 'groom' : 'sit', 2400, now, {
+        host.enter('sit', 2400, now, {
           priority: 1,
           force: true,
         });
@@ -388,7 +418,7 @@ export class PropAI {
           this.particles.emitEmote(this.physics.x, this.physics.y - 64, '哗啦!', '#58a8d8');
           this.props.consume(prop);
           this.activePropUid = null;
-          host.enter('groom', 2400, now, { priority: 1, force: true });
+          host.enter('sit', 2400, now, { priority: 1, force: true });
           return;
         }
       }
@@ -396,7 +426,7 @@ export class PropAI {
         this.activePropUid = null;
         this.particles.emitEmote(this.physics.x, this.physics.y - 64, '不关我事', '#6b7a72');
         host.adjustAffection(0.04);
-        host.enter('groom', 2600, now, { priority: 1, force: true });
+        host.enter('sit', 2600, now, { priority: 1, force: true });
         return;
       }
       if (now >= host.slotUntil) {

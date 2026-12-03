@@ -95,16 +95,16 @@ const DEFAULT_BODIES: Required<QuadrupedBodyOverrides> = {
     '..ooooooooooo..',
   ],
   sit: [
-    '...oooooo...',
-    '..ollllllo..',
+    '..ooooo.....',
+    '.olllllo....',
+    '.ollmlllo...',
+    '.olllllllo..',
     '.ollmlllllo.',
-    '.ollllllllo.',
-    'ollmllllllro',
-    'olllllllrrro',
-    'olllllllrrro',
-    'olclllllrrro',
-    'occccllrrrro',
-    'oooooooooooo',
+    '.olllllllro.',
+    '.ollclllrroo',
+    '.olccclrrrro',
+    '.occcclrrro.',
+    '..oooooooo..',
   ],
   sleep: [
     '..ooooooooooo..',
@@ -159,14 +159,76 @@ const LEG_HANG_LONG: PixelGrid = ['olo', 'olo', 'olo', 'oco', 'ooo'];
 const LEG_JUMP_F: PixelGrid = ['..oo', '.olo', 'oco.', 'ooo.'];
 const LEG_JUMP_B: PixelGrid = ['oo..', 'olo.', '.oco', '.ooo'];
 const PAW_SWAT: PixelGrid = ['.ooo..', 'ocpco.', 'occco.', '.oloo.', '..oo..'];
-const PAW_GROOM: PixelGrid = ['.oo.', 'ocpo', 'olco', '.oo.'];
+const ARM_GROOM_LICK: PixelGrid = ['.oo...', 'ocpo..', '.oloo.', '..oloo', '...oo.'];
+const ARM_GROOM_CHEEK: PixelGrid = ['.oo....', 'ocpo...', '.oloo..', '..oloo.', '...oloo'];
+const ARM_GROOM_HIGH: PixelGrid = ['.oo.....', 'ocpo....', '.oloo...', '..oloo..', '...oloo.', '....oo..'];
 const PAW_UP: PixelGrid = ['.oo.', 'ocpo', 'olo.', '.oo.'];
-const LEG_KNEAD_LIFT: PixelGrid = ['.olo', 'oco.', 'ooo.'];
+const LEG_KNEAD_LIFT: PixelGrid = ['.olo', 'ocpo', '.oo.'];
+const LEG_KNEAD_SPLAY: PixelGrid = ['..olo', '.olo.', 'ocpco', 'ooooo'];
 const TAIL_DROOP: PixelGrid = ['ooo...', '.ollo.', '..olmo', '..ollo', '..olco', '...oo.'];
 const ARM_FLAIL_A: PixelGrid = ['.ooo.', 'occlo', '.ooo.'];
 const ARM_FLAIL_B: PixelGrid = ['..oo.', '.oclo', 'ocoo.'];
 const SPLAT_PAW_F: PixelGrid = ['.ooo', 'occo', 'oooo'];
 const SPLAT_PAW_B: PixelGrid = ['ooo.', 'oclo', 'oooo'];
+
+// Spiky bristled shiver bodies (17x7) for shake-off ("刺刺的打寒颤感"): fur tufts ripple down the spine across 3 frames!
+const BODY_SHAKE_1: PixelGrid = [
+  '...o...o...o.....',
+  '..olooooloooolo..',
+  '.ollllmlllmllllo.',
+  'oolllllllllllrmoo',
+  '.ollllllllllrrro.',
+  '.occccccrrrrrrro.',
+  '..ooo.ooooo.ooo..',
+];
+const BODY_SHAKE_2: PixelGrid = [
+  '.....o...o...o...',
+  '..oooloooolooolo.',
+  'oollllmlllmlllloo',
+  '.olllllllllllrmo.',
+  'oollllllllllrrroo',
+  '.occccccrrrrrro..',
+  '...ooooooooooo...',
+];
+const BODY_SHAKE_3: PixelGrid = [
+  '..o....o....o....',
+  '.olooooolooooloo.',
+  '.ollllmlllmllllo.',
+  'oolllllllllllrmoo',
+  '.ollllllllllrrroo',
+  '..occcccrrrrrro..',
+  '..ooooooooooooo..',
+];
+// Cozy cinnamon-roll fur-ball body (18x9) for curl-ball ("蜷成毛球")
+const BODY_CURL_BALL: PixelGrid = [
+  '....oooooooooo....',
+  '..oolllmlllmlloo..',
+  '.ollllmlllmlllllo.',
+  'olllllllllllllrrmo',
+  'ollllllllllllrrrro',
+  'olllccclllllrrrrro',
+  '.occcccclllrrrrro.',
+  '..occccccrrrrrro..',
+  '...oooooooooooo...',
+];
+// Cozy single-tail wrap hugging the front of the curled fur-ball (3 gentle tip-curl phases)
+const CURL_TAIL_1: PixelGrid = ['.ooooooo.', 'occllmllo', '.ooooooo.'];
+const CURL_TAIL_2: PixelGrid = ['.oo......', 'ocoooooo.', 'oollmlloo', '.ooooooo.'];
+const CURL_TAIL_3: PixelGrid = ['..oooooo.', 'occllmllo', '.ooooooo.'];
+
+// Connected cheek bristle tufts (15x4, placed at x=1, y=8 touching head edges x=2 and x=14)
+const HEAD_BRISTLE_1: PixelGrid = [
+  'o.............o',
+  '...............',
+  'o.............o',
+  '...............',
+];
+const HEAD_BRISTLE_2: PixelGrid = [
+  '...............',
+  'o.............o',
+  '...............',
+  'o.............o',
+];
 
 const FAR_RECOLOR: Readonly<Record<string, string>> = { l: 'f', c: 'r' };
 
@@ -332,16 +394,16 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.low, x: 22, y: 13 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.open, x: 5, y: 2 },
   ]);
 
   const groom = composeGrid(W, H, [
     { grid: tails.low, x: 22, y: 13 },
     { grid: bodies.sit, x: 11, y: 8 },
-    leg(LEG_SIT_FRONT, 14, 13, true),
+    leg(LEG_SIT_FRONT, 12, 13, true),
     { grid: head.happy, x: 5, y: 2 },
-    { grid: PAW_GROOM, x: 8, y: 9 },
+    { grid: ARM_GROOM_LICK, x: 7, y: 9 },
   ]);
 
   const sleep = composeGrid(W, H, [
@@ -481,22 +543,22 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: head.dozy, x: 2, y: 9, flipY: true },
   ]);
 
-  // 2nd frame for grooming: paw wipes across cheek + half-swept tail
+  // 2nd frame for grooming: connected forearm sweeps up along outer cheek (never covering eyes!) + half-swept tail
   const groom2 = composeGrid(W, H, [
     { grid: tails.curl, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
-    leg(LEG_SIT_FRONT, 14, 13, true),
-    { grid: head.blink, x: 4, y: 3 },
-    { grid: PAW_GROOM, x: 6, y: 7 },
+    leg(LEG_SIT_FRONT, 12, 13, true),
+    { grid: head.dozy, x: 5, y: 3 },
+    { grid: ARM_GROOM_CHEEK, x: 5, y: 8 },
   ]);
 
-  // 3rd frame for grooming: paw reaches up past cheek/temple + high arched tail
+  // 3rd frame for grooming: forearm reaches up beside outer temple/ear (silhouette clearly extends past cheek!) + high arched tail
   const groom3 = composeGrid(W, H, [
     { grid: tails.mid, x: 22, y: 7 },
     { grid: bodies.sit, x: 11, y: 8 },
-    leg(LEG_SIT_FRONT, 14, 13, true),
-    { grid: head.dozy, x: 4, y: 3 },
-    { grid: PAW_GROOM, x: 5, y: 6 },
+    leg(LEG_SIT_FRONT, 12, 13, true),
+    { grid: head.happy, x: 5, y: 3 },
+    { grid: ARM_GROOM_HIGH, x: 3, y: 6 },
   ]);
 
   // Multi-stage idle tail-wave variants for sit (low -> curl -> up -> mid -> sway) & loaf (sway -> mid -> up -> curl)
@@ -504,21 +566,21 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.curl, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.open, x: 5, y: 2 },
   ]);
   const sitSway2 = composeGrid(W, H, [
     { grid: tails.up, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.open, x: 5, y: 2 },
   ]);
   const sitSway3 = composeGrid(W, H, [
     { grid: tails.mid, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.open, x: 5, y: 2 },
   ]);
 
@@ -543,7 +605,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.low, x: 22, y: 13 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.happy, x: 4, y: 3 },
     { grid: PAW_UP, x: 13, y: 6 },
   ]);
@@ -551,7 +613,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.curl, x: 22, y: 9 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.blink, x: 4, y: 4 },
     { grid: PAW_UP, x: 13, y: 8 },
   ]);
@@ -559,13 +621,90 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.up, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.dozy, x: 4, y: 3 },
     { grid: PAW_UP, x: 13, y: 7 },
   ]);
 
-  // Cat kneading ("踩奶 / making biscuits"): 4-frame natural quadruped cat stance (rounded body + 4 slim legs)
-  // Alternating front paw 2px lift -> downward cushion press with 1px body/head dip + 3-stage smooth tail wave!
+  // 3-frame spiky shiver / shake-off ("甩毛打寒颤"): rippling spiky coat + puffed whipping tail + bristled squeezed-eye head!
+  const shake1 = composeGrid(W, H, [
+    { grid: tails.puff, x: 24, y: 2 },
+    leg(LEG_FWD, 13, 14, true),
+    leg(LEG_BACK, 22, 14, true),
+    { grid: BODY_SHAKE_1, x: 10, y: 8 },
+    leg(LEG_FWD, 10, 14, false),
+    leg(LEG_BACK, 19, 14, false),
+    { grid: head.blink, x: 2, y: 5 },
+    { grid: HEAD_BRISTLE_1, x: 1, y: 8 },
+  ]);
+  const shake2 = composeGrid(W, H, [
+    { grid: tails.puff, x: 24, y: 4 },
+    leg(LEG_STAND, 14, 14, true),
+    leg(LEG_STAND, 22, 14, true),
+    { grid: BODY_SHAKE_2, x: 10, y: 8 },
+    leg(LEG_STAND, 11, 14, false),
+    leg(LEG_STAND, 19, 14, false),
+    { grid: head.dozy, x: 2, y: 6 },
+    { grid: HEAD_BRISTLE_2, x: 1, y: 9 },
+  ]);
+  const shake3 = composeGrid(W, H, [
+    { grid: tails.puff, x: 24, y: 1 },
+    leg(LEG_FWD, 13, 14, true),
+    leg(LEG_BACK, 22, 14, true),
+    { grid: BODY_SHAKE_3, x: 10, y: 7 },
+    leg(LEG_FWD, 10, 14, false),
+    leg(LEG_BACK, 19, 14, false),
+    { grid: head.angry, x: 2, y: 5 },
+    { grid: HEAD_BRISTLE_1, x: 1, y: 8 },
+  ]);
+
+  // 3-frame Big Cat Sneeze ("打喷嚏"): inhale scrunch -> deep inhale flattened ears -> explosive ACHOO recoil!
+  const SNEEZE_MOUTH: PixelGrid = ['.oo.', 'oppo', '.oo.'];
+  const sneeze1 = composeGrid(W, H, [
+    { grid: tails.curl, x: 22, y: 8 },
+    { grid: bodies.sit, x: 11, y: 8 },
+    leg(LEG_SIT_FRONT, 14, 13, true),
+    leg(LEG_SIT_FRONT, 12, 13, false),
+    { grid: head.dozy, x: 5, y: 2 },
+  ]);
+  const sneeze2 = composeGrid(W, H, [
+    { grid: tails.mid, x: 22, y: 6 },
+    { grid: bodies.sit, x: 11, y: 8 },
+    leg(LEG_SIT_FRONT, 14, 13, true),
+    leg(LEG_SIT_FRONT, 12, 13, false),
+    { grid: head.angry, x: 6, y: 1 },
+  ]);
+  const sneeze3 = composeGrid(W, H, [
+    { grid: tails.puff, x: 24, y: 2 },
+    leg(LEG_FWD, 12, 14, true),
+    leg(LEG_BACK, 22, 14, true),
+    { grid: bodies.stand, x: 11, y: 9 },
+    leg(LEG_FWD, 9, 14, false),
+    leg(LEG_BACK, 19, 14, false),
+    { grid: head.angry, x: 1, y: 7 },
+    { grid: SNEEZE_MOUTH, x: 5, y: 13 },
+  ]);
+
+  // 3-frame Cozy Fur-Ball Curl ("蜷成毛球 / 甜甜圈猫"): single tail tucked snugly under nose with gentle tip curl!
+  const curl1 = composeGrid(W, H, [
+    { grid: BODY_CURL_BALL, x: 9, y: 9 },
+    { grid: head.sleep, x: 6, y: 8 },
+    { grid: CURL_TAIL_1, x: 10, y: 15 },
+  ]);
+  const curl2 = composeGrid(W, H, [
+    { grid: BODY_CURL_BALL, x: 9, y: 9 },
+    { grid: head.dozy, x: 6, y: 8 },
+    { grid: CURL_TAIL_2, x: 9, y: 14 },
+  ]);
+  const curl3 = composeGrid(W, H, [
+    { grid: BODY_CURL_BALL, x: 9, y: 9 },
+    { grid: head.sleep, x: 7, y: 8 },
+    { grid: CURL_TAIL_3, x: 11, y: 15 },
+  ]);
+
+  // Cat kneading ("踩奶 / making biscuits"): 4-frame natural quadruped cat stance
+  // Both front paws take turns curling 2px up in air -> reaching forward & splaying 3px toes wide open on the ground
+  // paired with 1px downward body/head dip and 3-stage smooth tail wave!
   const knead1 = makeStand({
     headGrid: head.dozy,
     bodyY: 8,
@@ -573,7 +712,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     frontNear: LEG_KNEAD_LIFT,
     fnDx: -2,
     fnDy: -1,
-    frontFar: LEG_FWD,
+    frontFar: LEG_STAND,
     ffDx: -1,
     backNear: LEG_STAND,
     backFar: LEG_STAND,
@@ -584,8 +723,8 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     headGrid: head.happy,
     bodyY: 9,
     headY: 5,
-    frontNear: LEG_FWD,
-    fnDx: -1,
+    frontNear: LEG_KNEAD_SPLAY,
+    fnDx: -4,
     frontFar: LEG_STAND,
     backNear: LEG_STAND,
     backFar: LEG_STAND,
@@ -596,10 +735,10 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     headGrid: head.dozy,
     bodyY: 8,
     headY: 4,
-    frontNear: LEG_FWD,
-    fnDx: -1,
+    frontNear: LEG_STAND,
+    fnDx: 1,
     frontFar: LEG_KNEAD_LIFT,
-    ffDx: -1,
+    ffDx: -5,
     ffDy: -1,
     backNear: LEG_STAND,
     backFar: LEG_STAND,
@@ -611,8 +750,9 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     bodyY: 9,
     headY: 5,
     frontNear: LEG_STAND,
-    frontFar: LEG_FWD,
-    ffDx: -1,
+    fnDx: 1,
+    frontFar: LEG_KNEAD_SPLAY,
+    ffDx: -6,
     backNear: LEG_STAND,
     backFar: LEG_STAND,
     tail: tails.mid,
@@ -626,7 +766,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.curl, x: 22, y: 8 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.dozy, x: 5, y: 2 },
     { grid: YAWN_MOUTH_SMALL, x: 9, y: 9 },
   ]);
@@ -634,7 +774,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.up, x: 22, y: 5 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.happy, x: 5, y: 1 },
     { grid: YAWN_MOUTH_WIDE, x: 9, y: 7 },
   ]);
@@ -670,10 +810,11 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
   ]);
 
   // Peeking out from inside a cardboard box (钻纸箱露头)
+  const PAW_BOX: PixelGrid = ['.oo.', 'ocpo', 'olco', '.oo.'];
   const boxPeek = composeGrid(W, H, [
     { grid: head.open, x: 9, y: 2 },
-    { grid: PAW_GROOM, x: 6, y: 9 },
-    { grid: PAW_GROOM, x: 21, y: 9 },
+    { grid: PAW_BOX, x: 6, y: 9 },
+    { grid: PAW_BOX, x: 21, y: 9 },
   ]);
 
   const pounce = composeGrid(W, H, [
@@ -707,7 +848,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     { grid: tails.low, x: 22, y: 13 },
     { grid: bodies.sit, x: 11, y: 8 },
     leg(LEG_SIT_FRONT, 14, 13, true),
-    leg(LEG_SIT_FRONT, 11, 13, false),
+    leg(LEG_SIT_FRONT, 12, 13, false),
     { grid: head.angry, x: 5, y: 2 },
   ]);
 
@@ -761,6 +902,15 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     scratch1,
     scratch2,
     scratch3,
+    shake1,
+    shake2,
+    shake3,
+    sneeze1,
+    sneeze2,
+    sneeze3,
+    curl1,
+    curl2,
+    curl3,
     knead1,
     knead2,
     knead3,

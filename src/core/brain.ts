@@ -421,6 +421,11 @@ export class PetBrain implements PropAIHost {
     if (Math.abs(targetX - this.physics.x) < 36) return;
 
     this.cursorWiggleSamples = [];
+    if (this.slot.activity === 'curl-ball' && Math.random() >= 0.3) {
+      this.setCooldown('pounce-cursor', 5000, now);
+      this.physics.squash.impulse(0.35);
+      return;
+    }
     this.setCooldown('pounce-cursor', 9500, now);
     this.pendingCursorPounce = true;
     this.particles.emitEmote(this.physics.x, this.physics.y - 54, '盯…', '#c4633e');
@@ -430,7 +435,12 @@ export class PetBrain implements PropAIHost {
 
   onHoverEnter(now: number): void {
     if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
-    if (this.slot.activity === 'sleep' || this.slot.activity === 'angry' || this.slot.activity === 'sulk') {
+    if (
+      this.slot.activity === 'sleep' ||
+      this.slot.activity === 'curl-ball' ||
+      this.slot.activity === 'angry' ||
+      this.slot.activity === 'sulk'
+    ) {
       return;
     }
     if (this.isOnCooldown('hover', now)) return;
@@ -533,6 +543,26 @@ export class PetBrain implements PropAIHost {
         this.setCooldown('sulkTap', 900, now);
         this.physics.squash.impulse(0.7);
         this.emitSpeciesEmote('sulk', '#6b7a72');
+      }
+      return;
+    }
+
+    if (this.slot.activity === 'curl-ball') {
+      if (Math.random() < 0.55) {
+        this.enter('startle', 620, now, { locked: true, priority: 3, force: true });
+        this.physics.squash.value = 0.86;
+        this.physics.squash.impulse(2.8);
+        this.physics.hop.impulse(-170);
+        this.playSound('startle');
+        this.emitSpeciesEmote('startle', '#c4633e');
+      } else {
+        this.physics.squash.impulse(0.45);
+        this.particles.emitEmote(
+          this.physics.x,
+          this.physics.y - 54,
+          Math.random() < 0.5 ? '呼噜…' : '别吵…',
+          '#7b8c82'
+        );
       }
       return;
     }
@@ -728,7 +758,7 @@ export class PetBrain implements PropAIHost {
   onReturnFromBackground(awayMs: number, now: number): void {
     this.recoverEnergy(awayMs);
     if (awayMs < 35000 || this.physics.mode !== 'ground') return;
-    if (this.slot.activity === 'sleep') return;
+    if (this.slot.activity === 'sleep' || this.slot.activity === 'curl-ball') return;
     this.physics.squash.impulse(1.6);
     if (this.species.temperament.aloofness < 0.4 || this.mood.affection >= 0.75) {
       this.physics.hop.impulse(-190);
@@ -738,7 +768,7 @@ export class PetBrain implements PropAIHost {
 
   react(signal: PetReactionSignal, targetX: number | undefined, now: number): void {
     if (this.physics.mode !== 'ground') return;
-    if (this.slot.activity === 'sleep' && signal === 'typing') return;
+    if ((this.slot.activity === 'sleep' || this.slot.activity === 'curl-ball') && signal === 'typing') return;
 
     if (targetX != null && Math.abs(targetX - this.physics.x) > 18) {
       this.physics.facing = targetX > this.physics.x ? 1 : -1;
@@ -893,6 +923,8 @@ export class PetBrain implements PropAIHost {
           '#588976'
         );
       }
+    } else if (this.slot.activity === 'curl-ball') {
+      this.mood.energy = clamp(this.mood.energy + dt * 0.035, 0, 1);
     } else if (
       this.slot.activity === 'chase-prop' ||
       this.slot.activity === 'zoomies' ||
@@ -912,11 +944,11 @@ export class PetBrain implements PropAIHost {
     // 1. Head bonk check
     if (this.propAI.checkHeadBonk(this, now, layout)) return;
 
-    // 2. Post-crash face-saving groom
+    // 2. Post-crash face-saving sit (calmly pretending nothing happened)
     if (this.pendingSaveFaceGroom && now >= this.slot.until) {
       this.pendingSaveFaceGroom = false;
       this.emitSpeciesEmote('saveFace', '#6b7a72');
-      this.enter('groom', 1800, now, { priority: 1, force: true });
+      this.enter('sit', 2400, now, { priority: 1, force: true });
       return;
     }
 
@@ -1085,7 +1117,9 @@ export class PetBrain implements PropAIHost {
       act === 'sleep' ||
       act === 'nod-off' ||
       act === 'sunbathe' ||
+      act === 'curl-ball' ||
       act === 'yawn' ||
+      act === 'sneeze' ||
       act === 'dizzy' ||
       act === 'belly-trap' ||
       act === 'tail-chase'

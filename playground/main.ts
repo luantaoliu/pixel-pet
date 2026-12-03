@@ -91,12 +91,13 @@ app.innerHTML = `
         <span class="pg-behaviors-label">动作</span>
         <button type="button" class="pg-act-btn" data-behavior="knead">踩奶</button>
         <button type="button" class="pg-act-btn" data-behavior="shake-off">甩毛</button>
+        <button type="button" class="pg-act-btn" data-behavior="sneeze">打喷嚏</button>
         <button type="button" class="pg-act-btn" data-behavior="scratch-ear">挠耳</button>
-        <button type="button" class="pg-act-btn" data-behavior="groom">洗脸</button>
         <button type="button" class="pg-act-btn" data-behavior="belly-trap">翻肚皮</button>
         <button type="button" class="pg-act-btn" data-behavior="stretch">伸懒腰</button>
         <button type="button" class="pg-act-btn" data-behavior="yawn">打哈欠</button>
         <button type="button" class="pg-act-btn" data-behavior="sunbathe">晒猫饼</button>
+        <button type="button" class="pg-act-btn" data-behavior="curl-ball">蜷毛球</button>
         <button type="button" class="pg-act-btn" data-behavior="nod-off">打盹</button>
       </div>
 

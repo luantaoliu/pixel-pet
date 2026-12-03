@@ -76,7 +76,11 @@
     "build:types": "tsc -p tsconfig.build.json",
     "build:lib": "vite build",
     "build": "rm -rf dist && pnpm run build:lib && pnpm run build:types",
-    "prepublishOnly": "pnpm run test && pnpm run build"
+    "check": "pnpm run type-check && pnpm run test && pnpm run build && pnpm run build:playground",
+    "prepublishOnly": "pnpm run type-check && pnpm run test && pnpm run build",
+    "publish:npm": "pnpm publish --access public",
+    "release:push": "git push origin main --follow-tags",
+    "deploy:vercel": "vercel --prod"
   },
   "engines": {
     "node": ">=20.0.0"

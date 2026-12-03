@@ -63,6 +63,18 @@ export const zoomiesBehavior = defineBehavior({
       ctx.playSound('boing', 0.65);
     }
 
+    if (elapsed >= duration - 50) {
+      ctx.emitDust(0.9);
+      ctx.impulseSquash(-1.6);
+      if (ctx.species.temperament.pride > 0.45) {
+        ctx.emitRawEmote('…', '#6b7a72');
+        ctx.endActivity('sit', 2400);
+      } else {
+        ctx.endActivity('sit', 1800);
+      }
+      return;
+    }
+
     if (ctx.now < ((ctx.state.skidUntil as number) || 0)) {
       return;
     }
@@ -84,16 +96,6 @@ export const zoomiesBehavior = defineBehavior({
       ctx.state.hopped = true;
       ctx.impulseHop(-235);
       ctx.impulseSquash(2.2);
-    }
-    if (elapsed >= duration - 40) {
-      ctx.emitDust(0.9);
-      ctx.impulseSquash(-1.6);
-      if (ctx.species.temperament.pride > 0.45) {
-        ctx.emitRawEmote('…', '#6b7a72');
-        ctx.endActivity('groom', 1800);
-      } else {
-        ctx.endActivity('sit', 1800);
-      }
     }
   },
   resolveVisual(ctx, elapsed) {
@@ -496,52 +498,7 @@ export const stretchBehavior = defineBehavior({
   },
 });
 
-/** 10. Grooming (舔爪理毛 — 4-phase: sit prep -> lick paw -> wipe cheek -> swipe over ear -> pause -> sparkling finish!). */
-export const groomBehavior = defineBehavior({
-  id: 'groom',
-  label: '舔爪理毛',
-  activity: 'groom',
-  weight(ctx) {
-    return 0.35 + ctx.species.temperament.pride * 0.45;
-  },
-  enter(ctx) {
-    ctx.startActivity('groom', randomRange(6500, 10000), { force: true });
-    ctx.state.nextLickAt = ctx.now + 520;
-    ctx.state.sparkled = false;
-  },
-  step(ctx, elapsed, duration) {
-    const enterMs = Math.min(450, duration * 0.12);
-    const exitMs = Math.min(750, duration * 0.15);
-    if (elapsed > enterMs && elapsed < duration - exitMs && ctx.now >= ((ctx.state.nextLickAt as number) || 0)) {
-      ctx.state.nextLickAt = ctx.now + 720 / ctx.speed;
-      ctx.impulseSquash(-0.45);
-    }
-    if (!ctx.state.sparkled && elapsed >= duration - exitMs) {
-      ctx.state.sparkled = true;
-      ctx.impulseSquash(0.95);
-      ctx.emitRawEmote('✦', '#e5a93c');
-    }
-  },
-  resolveVisual(ctx, elapsed, duration) {
-    const enterMs = Math.min(450, duration * 0.12);
-    const exitMs = Math.min(750, duration * 0.15);
-    // 1. Settle into sit
-    if (elapsed < enterMs) return { pose: 'sit', breath: Math.sin(ctx.now / 520) * 0.016 };
-    // 2. Clean happy finish
-    if (elapsed >= duration - exitMs) return { pose: 'happy', breath: Math.sin(ctx.now / 420) * 0.02 };
-    // 3. Natural asymmetric face-wash cycle: lick -> cheek -> high ear -> cheek -> lick -> brief pause
-    const cycleMs = 2200 / ctx.speed;
-    const t = ((elapsed - enterMs) % cycleMs) / cycleMs;
-    if (t < 0.2) return { pose: 'groom', breath: Math.sin(ctx.now / 380) * 0.02 };
-    if (t < 0.36) return { pose: 'groom2', breath: Math.sin(ctx.now / 380) * 0.022 };
-    if (t < 0.56) return { pose: 'groom3', breath: Math.sin(ctx.now / 380) * 0.024 };
-    if (t < 0.74) return { pose: 'groom2', breath: Math.sin(ctx.now / 380) * 0.02 };
-    if (t < 0.86) return { pose: 'groom', breath: Math.sin(ctx.now / 380) * 0.018 };
-    return { pose: 'sit', breath: Math.sin(ctx.now / 520) * 0.016 };
-  },
-});
-
-/** 10b. Fluffy Shake-Off (甩毛抖身 — anticipation tuck -> rapid coat shake + dust -> refreshed!). */
+/** 10b. Fluffy Shake-Off (甩毛打寒颤 — anticipation tuck -> 3-frame spiky rippling shiver + dust -> refreshed!). */
 export const shakeOffBehavior = defineBehavior({
   id: 'shake-off',
   label: '甩毛抖身',
@@ -551,17 +508,23 @@ export const shakeOffBehavior = defineBehavior({
     return 0.28 + ctx.species.temperament.pride * 0.2;
   },
   enter(ctx) {
-    ctx.startActivity('shake-off', 1120, { priority: 2, force: true });
+    ctx.startActivity('shake-off', 1420, { priority: 2, force: true });
     ctx.state.shook = false;
+    ctx.state.burst2 = false;
     ctx.state.finished = false;
     ctx.setSquashTarget(0.84);
   },
   step(ctx, elapsed) {
     if (elapsed >= 220 && !ctx.state.shook) {
       ctx.state.shook = true;
-      ctx.setSquashTarget(1.06);
+      ctx.setSquashTarget(1.08);
+      ctx.impulseSquash(1.2);
       ctx.emitDust(0.95);
-    } else if (elapsed >= 760 && !ctx.state.finished) {
+    } else if (elapsed >= 640 && !ctx.state.burst2) {
+      ctx.state.burst2 = true;
+      ctx.impulseSquash(-0.9);
+      ctx.emitDust(0.75);
+    } else if (elapsed >= 1040 && !ctx.state.finished) {
       ctx.state.finished = true;
       ctx.setSquashTarget(1);
       ctx.impulseSquash(1.5);
@@ -571,8 +534,16 @@ export const shakeOffBehavior = defineBehavior({
   },
   resolveVisual(ctx, elapsed) {
     if (elapsed < 220) return { pose: 'crouch' };
-    if (elapsed < 760) {
-      return { pose: 'stand', shakeX: Math.sin(ctx.now / 18) * 3.1 };
+    if (elapsed < 1040) {
+      const p = clamp((elapsed - 220) / 820, 0, 1);
+      // Taper shiver amplitude smoothly: ramp up fast -> peak bristly shiver -> settle down
+      const envelope = Math.sin(p * Math.PI);
+      const seq: readonly PetPose[] = ['shake1', 'shake2', 'shake3'];
+      const frameMs = 54 / ctx.speed;
+      return {
+        pose: seq[Math.floor((elapsed - 220) / frameMs) % seq.length],
+        shakeX: Math.sin(ctx.now / 14) * (1.8 + envelope * 1.9),
+      };
     }
     return { pose: 'happy', breath: Math.sin(ctx.now / 300) * 0.02 };
   },
@@ -761,6 +732,104 @@ export const sunbatheBehavior = defineBehavior({
   },
 });
 
+/** 10f. Big Cat Sneeze (打喷嚏 — unhurried 4-phase: slow inhale scrunch -> deep held breath quiver -> explosive ACHOO lunge -> sheepish sniffle). */
+export const sneezeBehavior = defineBehavior({
+  id: 'sneeze',
+  label: '打喷嚏',
+  activity: 'sneeze',
+  weight(ctx) {
+    return 0.22 + ctx.species.temperament.chaos * 0.22;
+  },
+  enter(ctx) {
+    ctx.startActivity('sneeze', 3600, { priority: 2, force: true });
+    ctx.state.inhale2 = false;
+    ctx.state.sneezed = false;
+    ctx.state.recovered = false;
+    ctx.setSquashTarget(1.08);
+    ctx.emitRawEmote('啊…', '#6b7a72');
+  },
+  step(ctx, elapsed) {
+    if (elapsed >= 900 && !ctx.state.inhale2) {
+      ctx.state.inhale2 = true;
+      ctx.setSquashTarget(1.16);
+      ctx.emitRawEmote('啊…啊…', '#6b7a72');
+    } else if (elapsed >= 1800 && !ctx.state.sneezed) {
+      ctx.state.sneezed = true;
+      ctx.setSquashTarget(0.84);
+      ctx.impulseSquash(-2.2);
+      ctx.impulseHop(-165);
+      ctx.emitDust(1.0);
+      ctx.playSound('startle', 0.75);
+      ctx.emitRawEmote('阿嚏!', '#d96b43');
+    } else if (elapsed >= 2600 && !ctx.state.recovered) {
+      ctx.state.recovered = true;
+      ctx.setSquashTarget(1);
+      ctx.impulseSquash(0.7);
+      ctx.emitRawEmote('吸溜…', '#588976');
+    }
+  },
+  resolveVisual(ctx, elapsed) {
+    if (elapsed < 900) {
+      return { pose: 'sneeze1', shakeX: Math.sin(ctx.now / 54) * 0.5 };
+    }
+    if (elapsed < 1800) {
+      return { pose: 'sneeze2', shakeX: Math.sin(ctx.now / 32) * 1.15 };
+    }
+    if (elapsed < 2600) {
+      return { pose: 'sneeze3', shakeX: Math.sin(ctx.now / 26) * 1.0 };
+    }
+    return { pose: 'sit', breath: Math.sin(ctx.now / 520) * 0.016 };
+  },
+});
+
+/** 10g. Cozy Fur-Ball Curl (蜷成毛球 — deep multi-minute 3~6 min cinnamon-roll nap; gently recovers energy & only sometimes wakes on disturbance). */
+export const curlBallBehavior = defineBehavior({
+  id: 'curl-ball',
+  label: '蜷成毛球',
+  activity: 'curl-ball',
+  weight(ctx) {
+    const isCozyHour = ctx.hour !== null && (ctx.hour >= 20 || ctx.hour <= 8);
+    return 0.24 + ctx.species.temperament.laziness * 0.45 + (isCozyHour ? 0.28 : 0);
+  },
+  enter(ctx) {
+    ctx.startActivity('curl-ball', randomRange(180_000, 360_000), { priority: 1, force: true });
+    ctx.state.nextNoteAt = ctx.now + 2400;
+    ctx.state.unrolled = false;
+  },
+  step(ctx, elapsed, duration) {
+    const enterMs = Math.min(720, duration * 0.14);
+    const exitMs = Math.min(850, duration * 0.14);
+    if (elapsed < enterMs) {
+      ctx.setSquashTarget(1 - (elapsed / Math.max(1, enterMs)) * 0.08);
+    } else if (elapsed < duration - exitMs) {
+      ctx.setSquashTarget(0.92);
+      if (ctx.now >= ((ctx.state.nextNoteAt as number) || 0)) {
+        ctx.state.nextNoteAt = ctx.now + randomRange(18_000, 32_000) / ctx.speed;
+        ctx.emitRawEmote(Math.random() < 0.5 ? '呼噜…' : 'zzZ', '#7b8c82');
+      }
+    } else if (!ctx.state.unrolled) {
+      ctx.state.unrolled = true;
+      ctx.setSquashTarget(1);
+      ctx.impulseSquash(0.75);
+    }
+  },
+  resolveVisual(ctx, elapsed, duration) {
+    const enterMs = Math.min(720, duration * 0.14);
+    const exitMs = Math.min(850, duration * 0.14);
+    if (elapsed < enterMs) return { pose: 'loaf', breath: Math.sin(ctx.now / 620) * 0.018 };
+    if (elapsed < duration - exitMs) {
+      const bodyElapsed = elapsed - enterMs;
+      const cycleMs = 7800 / ctx.speed;
+      const phase = (bodyElapsed % cycleMs) / cycleMs;
+      let pose: PetPose = 'curl1';
+      if (phase >= 0.42 && phase < 0.58) pose = 'curl2';
+      else if (phase >= 0.72 && phase < 0.88) pose = 'curl3';
+      return { pose, breath: Math.sin(ctx.now / 1200) * 0.036 };
+    }
+    return { pose: 'dozy', breath: Math.sin(ctx.now / 680) * 0.02 };
+  },
+});
+
 /** 12. Sit & Rest defaults. */
 export const sitBehavior = defineBehavior({
   id: 'sit',
@@ -794,11 +863,12 @@ export const builtinBehaviors: readonly AutonomousBehaviorSpec[] = [
   bellyTrapBehavior,
   wanderBehavior,
   stretchBehavior,
-  groomBehavior,
   shakeOffBehavior,
   scratchEarBehavior,
   yawnBehavior,
   sunbatheBehavior,
+  sneezeBehavior,
+  curlBallBehavior,
   seekAttentionBehavior,
   sitBehavior,
   restBehavior,

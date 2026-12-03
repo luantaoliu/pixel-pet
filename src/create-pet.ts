@@ -405,6 +405,53 @@ export function createPet(options: PetOptions = {}): PetController {
       fxCtx.fillRect(1, 3, 4, 2);
       fxCtx.fillRect(3, 1, 2, 4);
       fxCtx.restore();
+    } else if (act === 'shake-off') {
+      // Crisp flickering pixel shiver/vibration lines around the body while shaking off!
+      const elapsed = now - brain.slotStartedAt;
+      if (elapsed >= 220 && elapsed < 1040) {
+        const phase = Math.floor(now / 58) % 3;
+        const cx = Math.round(physics.x);
+        const cy = Math.round(physics.y - getCanvasHeight() * 0.45);
+        fxCtx.save();
+        fxCtx.fillStyle = 'rgba(72, 86, 78, 0.72)';
+        // Left & right spiky pixel vibration ticks `((` `))` that flicker in 3 phases
+        const leftX = cx - 54 - (phase === 1 ? 3 : 0);
+        const rightX = cx + 52 + (phase === 2 ? 3 : 0);
+        const yOff = (phase - 1) * 3;
+        // Left shiver zig-zag
+        fxCtx.fillRect(leftX, cy - 12 + yOff, 3, 3);
+        fxCtx.fillRect(leftX - 3, cy - 7 + yOff, 3, 5);
+        fxCtx.fillRect(leftX, cy + 0 + yOff, 3, 3);
+        // Right shiver zig-zag
+        fxCtx.fillRect(rightX, cy - 10 - yOff, 3, 3);
+        fxCtx.fillRect(rightX + 3, cy - 5 - yOff, 3, 5);
+        fxCtx.fillRect(rightX, cy + 2 - yOff, 3, 3);
+        // Top spiky fur flicker ticks above back
+        fxCtx.fillStyle = 'rgba(98, 114, 104, 0.65)';
+        fxCtx.fillRect(cx - 12 + phase * 6, cy - 28, 3, 5);
+        fxCtx.fillRect(cx + 8 - phase * 5, cy - 30, 3, 5);
+        fxCtx.restore();
+      }
+    } else if (act === 'sneeze') {
+      // Crisp pixel sneeze-puff spray bursting out in front of the snout on ACHOO!
+      const elapsed = now - brain.slotStartedAt;
+      if (elapsed >= 1800 && elapsed < 2480) {
+        const p = clamp((elapsed - 1800) / 680, 0, 1);
+        const dir = physics.facing;
+        const ox = Math.round(physics.x + dir * (44 + p * 26));
+        const oy = Math.round(physics.y - 22 + p * 4);
+        fxCtx.save();
+        fxCtx.globalAlpha = 1 - p * 0.85;
+        fxCtx.fillStyle = '#d4e9f7';
+        // 3 radial pixel spray streaks + puffs
+        fxCtx.fillRect(ox, oy - 8 - Math.round(p * 6), 5, 3);
+        fxCtx.fillRect(ox + dir * 6, oy, 7, 3);
+        fxCtx.fillRect(ox + dir * 2, oy + 7 + Math.round(p * 5), 5, 3);
+        fxCtx.fillStyle = '#ffffff';
+        fxCtx.fillRect(ox + dir * 12, oy - 5 - Math.round(p * 4), 3, 3);
+        fxCtx.fillRect(ox + dir * 14, oy + 5 + Math.round(p * 4), 3, 3);
+        fxCtx.restore();
+      }
     } else if (act === 'sulk') {
       // Tiny moody pixel gloom cloud above head
       const bob = Math.sin(now / 420) * 1.5;
