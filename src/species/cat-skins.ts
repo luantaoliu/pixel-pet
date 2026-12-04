@@ -65,7 +65,7 @@ function buildCatSkin(
   legRecolor?: { near?: Readonly<Record<string, string>>; far?: Readonly<Record<string, string>> }
 ): PetSkinDefinition {
   const kit = createQuadrupedKit({ head, tails, bodies, legRecolor });
-  return defineSkin({ id, name, palette, frames: kit.frames, eyeAnchors: kit.eyeAnchors });
+  return defineSkin({ id, name, palette, frames: kit.frames, eyeAnchors: kit.eyeAnchors, rig: kit.rig });
 }
 
 // ---------------------------------------------------------------------------

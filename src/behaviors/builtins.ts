@@ -15,6 +15,8 @@ export const climbPlatformBehavior = defineBehavior({
   id: 'climb-platform',
   label: '跳回踏板',
   activity: 'jump',
+  tempo: 'active',
+  refractoryMs: 30_000,
   weight(ctx) {
     if (!ctx.currentSurface.isViewportFloor || ctx.layout.platforms.length === 0) return 0;
     return 1.6 + ctx.species.temperament.playfulness * 0.8;
@@ -35,6 +37,9 @@ export const zoomiesBehavior = defineBehavior({
   id: 'zoomies',
   label: '突发跑酷',
   activity: 'zoomies',
+  tempo: 'active',
+  relieves: { boredom: 0.85 },
+  refractoryMs: 90_000,
   weight(ctx) {
     const span = ctx.currentSurface.right - ctx.currentSurface.left;
     if (span < 160 || ctx.mood.energy < 0.35) return 0;
@@ -116,6 +121,9 @@ export const phantomHuntBehavior = defineBehavior({
   id: 'phantom-hunt',
   label: '抓隐形虫',
   activity: 'phantom-hunt',
+  tempo: 'active',
+  relieves: { boredom: 0.45 },
+  refractoryMs: 60_000,
   weight(ctx) {
     return ctx.species.temperament.chaos * ctx.species.temperament.playfulness * 0.55;
   },
@@ -135,7 +143,7 @@ export const phantomHuntBehavior = defineBehavior({
     } else if (elapsed > 1360 && ctx.state.stage === 1) {
       ctx.state.stage = 2;
       ctx.setSquashTarget(1);
-      ctx.walkStep(ctx.species.personality.chaseSpeed * 1.35);
+      ctx.lunge(ctx.species.personality.chaseSpeed * 2.4);
       ctx.impulseSquash(2.6);
       ctx.impulseHop(-175);
       ctx.emitDust(0.8);
@@ -165,6 +173,8 @@ export const ledgePeekBehavior = defineBehavior({
   id: 'ledge-peek',
   label: '边缘探头',
   activity: 'ledge-peek',
+  relieves: { boredom: 0.2 },
+  refractoryMs: 60_000,
   weight(ctx) {
     if (ctx.currentSurface.isViewportFloor) return 0;
     if (ctx.currentSurface.right - ctx.currentSurface.left < 100) return 0;
@@ -203,7 +213,7 @@ export const ledgePeekBehavior = defineBehavior({
       } else if (roll < 0.58) {
         ctx.state.recoiling = true;
         ctx.setFacing((ctx.state.edgeDir as -1 | 1) === 1 ? -1 : 1);
-        ctx.walkStep(ctx.species.personality.walkSpeed * 1.4);
+        ctx.lunge(ctx.species.personality.walkSpeed * 3);
         ctx.impulseHop(-135);
         ctx.impulseSquash(1.8);
         ctx.emitDust(0.6);
@@ -232,6 +242,8 @@ export const pokeCursorBehavior = defineBehavior({
   id: 'poke-cursor',
   label: '试探光标',
   activity: 'poke-cursor',
+  tempo: 'active',
+  relieves: { boredom: 0.3, social: 0.15 },
   weight(ctx) {
     if (ctx.pointer.x == null || ctx.pointer.y == null) return 0;
     if (ctx.pointer.idleMs < 3500) return 0;
@@ -295,11 +307,13 @@ export const nodOffBehavior = defineBehavior({
   id: 'nod-off',
   label: '打瞌睡',
   activity: 'nod-off',
+  tempo: 'restful',
   weight(ctx) {
     const isLateNight = ctx.hour !== null && (ctx.hour >= 23 || ctx.hour < 5);
     const tired = ctx.quietMs > 26000 || ctx.mood.energy < 0.35 || isLateNight;
     if (!tired) return 0;
-    return 0.7 + ctx.species.temperament.laziness * 1.1 + (isLateNight ? 1.1 : 0);
+    const sleepiness = clamp(1.5 - ctx.mood.energy * 1.1, 0.35, 1.2);
+    return (0.7 + ctx.species.temperament.laziness * 1.1 + (isLateNight ? 1.1 : 0)) * sleepiness;
   },
   enter(ctx) {
     ctx.startActivity('nod-off', 5200, { priority: 1, force: true });
@@ -357,6 +371,9 @@ export const bellyTrapBehavior = defineBehavior({
   id: 'belly-trap',
   label: '翻肚皮',
   activity: 'belly-trap',
+  tempo: 'restful',
+  relieves: { social: 0.2 },
+  refractoryMs: 80_000,
   weight(ctx) {
     const threshold = 0.35 + ctx.species.temperament.aloofness * 0.35;
     if (ctx.mood.affection < threshold) return 0;
@@ -411,6 +428,9 @@ export const wanderBehavior = defineBehavior({
   id: 'wander',
   label: '闲逛巡逻',
   activity: 'wander',
+  tempo: 'active',
+  relieves: { boredom: 0.12 },
+  refractoryMs: 22_000,
   weight(ctx) {
     return 0.75 + (1 - ctx.species.temperament.laziness) * 0.6;
   },
@@ -462,6 +482,7 @@ export const stretchBehavior = defineBehavior({
   id: 'stretch',
   label: '伸懒腰',
   activity: 'stretch',
+  refractoryMs: 70_000,
   weight(ctx) {
     const isMorning = ctx.hour !== null && ctx.hour >= 6 && ctx.hour <= 10;
     return 0.35 + ctx.species.temperament.laziness * 0.3 + (isMorning ? 0.35 : 0);
@@ -503,6 +524,8 @@ export const shakeOffBehavior = defineBehavior({
   id: 'shake-off',
   label: '甩毛抖身',
   activity: 'shake-off',
+  relieves: { grooming: 0.2 },
+  refractoryMs: 70_000,
   weight(ctx) {
     if (ctx.mood.energy < 0.25) return 0;
     return 0.28 + ctx.species.temperament.pride * 0.2;
@@ -554,6 +577,8 @@ export const scratchEarBehavior = defineBehavior({
   id: 'scratch-ear',
   label: '后脚挠耳',
   activity: 'scratch-ear',
+  relieves: { grooming: 0.25 },
+  refractoryMs: 60_000,
   weight(ctx) {
     return 0.3 + ctx.species.temperament.laziness * 0.25;
   },
@@ -585,6 +610,7 @@ export const seekAttentionBehavior = defineBehavior({
   id: 'seek-attention',
   label: '求关注',
   activity: 'seek-attention',
+  relieves: { social: 0.3 },
   weight(ctx) {
     if (ctx.quietMs < 14000 || ctx.pointer.x == null) return 0;
     // Aloof pets only seek attention once affection is warmed up, or subtly
@@ -627,6 +653,8 @@ export const yawnBehavior = defineBehavior({
   id: 'yawn',
   label: '打大哈欠',
   activity: 'yawn',
+  tempo: 'restful',
+  refractoryMs: 75_000,
   weight(ctx) {
     const isSleepyHour = ctx.hour !== null && (ctx.hour >= 22 || ctx.hour <= 9);
     return 0.28 + ctx.species.temperament.laziness * 0.35 + (isSleepyHour ? 0.22 : 0);
@@ -679,6 +707,8 @@ export const sunbatheBehavior = defineBehavior({
   id: 'sunbathe',
   label: '晒猫饼',
   activity: 'sunbathe',
+  tempo: 'restful',
+  refractoryMs: 120_000,
   weight(ctx) {
     const isSunnyHour = ctx.hour !== null && ctx.hour >= 9 && ctx.hour <= 16;
     return 0.25 + ctx.species.temperament.laziness * 0.4 + (isSunnyHour ? 0.3 : 0);
@@ -737,6 +767,7 @@ export const sneezeBehavior = defineBehavior({
   id: 'sneeze',
   label: '打喷嚏',
   activity: 'sneeze',
+  refractoryMs: 150_000,
   weight(ctx) {
     return 0.22 + ctx.species.temperament.chaos * 0.22;
   },
@@ -787,9 +818,13 @@ export const curlBallBehavior = defineBehavior({
   id: 'curl-ball',
   label: '蜷成毛球',
   activity: 'curl-ball',
+  tempo: 'restful',
+  refractoryMs: 120_000,
   weight(ctx) {
     const isCozyHour = ctx.hour !== null && (ctx.hour >= 20 || ctx.hour <= 8);
-    return 0.24 + ctx.species.temperament.laziness * 0.45 + (isCozyHour ? 0.28 : 0);
+    // A multi-minute deep nap is for when it is actually tired, not right after waking up
+    const sleepiness = clamp(1.6 - ctx.mood.energy * 1.3, 0.25, 1.2);
+    return (0.24 + ctx.species.temperament.laziness * 0.45 + (isCozyHour ? 0.28 : 0)) * sleepiness;
   },
   enter(ctx) {
     ctx.startActivity('curl-ball', randomRange(180_000, 360_000), { priority: 1, force: true });
@@ -835,6 +870,7 @@ export const sitBehavior = defineBehavior({
   id: 'sit',
   label: '端坐发呆',
   activity: 'sit',
+  refractoryMs: 18_000,
   weight: () => 0.75,
   enter(ctx) {
     ctx.startActivity('sit', randomRange(10000, 18000), { force: true });
@@ -845,6 +881,8 @@ export const restBehavior = defineBehavior({
   id: 'rest',
   label: '揣手趴着',
   activity: 'rest',
+  tempo: 'restful',
+  refractoryMs: 18_000,
   weight(ctx) {
     return 0.9 + ctx.species.temperament.laziness * 0.7;
   },

@@ -1,6 +1,6 @@
 import { defineBehavior } from '../behaviors/registry';
-import { randomRange } from '../core/spring';
-import type { PetSpeciesDefinition } from '../types';
+import { clamp, randomRange } from '../core/spring';
+import type { PetPose, PetSpeciesDefinition } from '../types';
 import { catSkins, tuxedoCatSkin } from './cat-skins';
 import { createEmotes, definePet } from './registry';
 
@@ -9,6 +9,9 @@ export const kneadBehavior = defineBehavior({
   id: 'knead',
   label: '踩奶',
   activity: 'knead',
+  relieves: { social: 0.15 },
+  refractoryMs: 80_000,
+  leadsTo: { 'curl-ball': 3 },
   weight(ctx) {
     if (ctx.mood.affection < 0.25) return 0;
     return 0.32 + ctx.mood.affection * 0.45;
@@ -61,6 +64,229 @@ export const kneadBehavior = defineBehavior({
 });
 
 /**
+ * Self-grooming ("舔毛洗脸"): the thing cats spend a third of their waking life on.
+ * Driven by the grooming need (which jumps after meals, tumbles and being carried), and doubles as
+ * the face-saving "I meant to do that" after a clumsy landing.
+ * Rhythm: lick the paw -> wipe over cheek -> wipe past the ear, with little pauses to re-wet the paw.
+ */
+const GROOM_CYCLE: readonly PetPose[] = [
+  'groom',
+  'groom',
+  'groom2',
+  'groom3',
+  'groom2',
+  'groom3',
+  'groom2',
+  'groom',
+];
+
+export const groomBehavior = defineBehavior({
+  id: 'groom',
+  label: '舔毛洗脸',
+  activity: 'groom',
+  relieves: { grooming: 0.95 },
+  refractoryMs: 60_000,
+  leadsTo: { rest: 1.6, 'curl-ball': 1.5, sunbathe: 1.5 },
+  weight(ctx) {
+    return 0.16 + ctx.mood.grooming * 0.5;
+  },
+  enter(ctx) {
+    ctx.startActivity('groom', randomRange(5200, 8400), { priority: 1, force: true });
+    ctx.state.nextLickAt = ctx.now + 520;
+    ctx.state.finished = false;
+    ctx.emitEmote('groom', '#588976');
+  },
+  step(ctx, elapsed, duration) {
+    if (elapsed >= duration - 520) {
+      if (!ctx.state.finished) {
+        ctx.state.finished = true;
+        ctx.impulseSquash(0.6);
+        ctx.slowBlink();
+      }
+      return;
+    }
+    if (elapsed > 450 && ctx.now >= ((ctx.state.nextLickAt as number) || 0)) {
+      ctx.state.nextLickAt = ctx.now + 330 / ctx.speed;
+      ctx.impulseSquash(-0.32);
+    }
+  },
+  resolveVisual(ctx, elapsed, duration) {
+    if (elapsed < 450 || elapsed >= duration - 520) {
+      return { pose: 'sit', breath: Math.sin(ctx.now / 620) * 0.016 };
+    }
+    const idx = Math.floor((elapsed - 450) / (330 / ctx.speed)) % GROOM_CYCLE.length;
+    return {
+      pose: GROOM_CYCLE[idx],
+      breath: Math.sin(ctx.now / 420) * 0.018,
+      tail: { sway: 0.12, swayHz: 0.3 },
+    };
+  },
+});
+
+/**
+ * Head bunt ("蹭蹭"): once it trusts you, the cat trots over and rubs its cheek against the cursor,
+ * tail straight up and quivering. Scent-marking you as family is the highest feline compliment.
+ */
+export const headBuntBehavior = defineBehavior({
+  id: 'head-bunt',
+  label: '蹭蹭',
+  activity: 'head-bunt',
+  relieves: { social: 0.6 },
+  refractoryMs: 55_000,
+  leadsTo: { knead: 1.8, 'belly-trap': 1.4 },
+  weight(ctx) {
+    if (ctx.pointer.x == null || ctx.pointer.y == null || ctx.mood.annoyed > 0.2) return 0;
+    if (ctx.mood.affection < 0.3 + ctx.species.temperament.aloofness * 0.25) return 0;
+    if (Math.abs(ctx.pointer.x - ctx.pos.x) > 320 || Math.abs(ctx.pointer.y - ctx.pos.y) > 170) return 0;
+    return 0.2 + ctx.mood.affection * 0.4 + ctx.mood.social * 0.35;
+  },
+  enter(ctx) {
+    ctx.startActivity('head-bunt', 6200, { priority: 2, force: true });
+    const pointerX = ctx.pointer.x ?? ctx.pos.x;
+    const side = pointerX >= ctx.pos.x ? 1 : -1;
+    // Stop so the cheek (not the middle of the body) meets the hand
+    ctx.state.targetX = clamp(pointerX - side * 32, ctx.currentSurface.left, ctx.currentSurface.right);
+    ctx.state.side = side;
+    ctx.state.startPointerX = pointerX;
+    ctx.state.arrivedAt = -1;
+    ctx.state.rubs = 0;
+    ctx.state.nextRubAt = 0;
+  },
+  step(ctx, elapsed) {
+    const arrivedAt = ctx.state.arrivedAt as number;
+    if (arrivedAt < 0) {
+      // The hand left before we got there: stop and look mildly offended
+      if (ctx.pointer.x != null && Math.abs(ctx.pointer.x - (ctx.state.startPointerX as number)) > 110) {
+        ctx.emitRawEmote('?', '#6b7a72');
+        ctx.endActivity('sit', 2600);
+        return;
+      }
+      const dx = (ctx.state.targetX as number) - ctx.pos.x;
+      if (Math.abs(dx) > 8) {
+        ctx.setFacing(dx > 0 ? 1 : -1);
+        if (!ctx.walkStep(ctx.species.personality.walkSpeed * 1.15)) return;
+      }
+      ctx.state.arrivedAt = elapsed;
+      ctx.setFacing(ctx.state.side as -1 | 1);
+      ctx.playSound('trill', 0.9);
+      ctx.emitEmote('bunt', '#e07569');
+      ctx.adjustAffection(0.05);
+      return;
+    }
+
+    const rubbing = elapsed - arrivedAt;
+    if (rubbing > 2500) {
+      ctx.slowBlink();
+      ctx.endActivity('sit', 3200);
+      return;
+    }
+    if (ctx.now >= ((ctx.state.nextRubAt as number) || 0)) {
+      ctx.state.nextRubAt = ctx.now + 560 / ctx.speed;
+      const rubs = ((ctx.state.rubs as number) || 0) + 1;
+      ctx.state.rubs = rubs;
+      ctx.impulseSquash(0.55);
+      ctx.lunge(22);
+      if (rubs === 2) ctx.playSound('purr', 0.6);
+    }
+  },
+  resolveVisual(ctx, elapsed) {
+    const arrivedAt = ctx.state.arrivedAt as number;
+    if (arrivedAt < 0) return { pose: 'walk1', tail: { shape: 'mid', quiver: 0.5 } };
+    return {
+      pose: 'happy',
+      breath: Math.sin(ctx.now / 340) * 0.024,
+      // Slow lean-in / lean-out of the cheek rub
+      shakeX: Math.sin((elapsed - arrivedAt) / 180) * 1.7,
+      tail: { shape: 'mid', quiver: 1, sway: 0.1 },
+    };
+  },
+});
+
+/** Hunger has a voice: sits down facing you and meows until the dried fish shows up. */
+export const hungryMeowBehavior = defineBehavior({
+  id: 'hungry-meow',
+  label: '喵喵讨食',
+  activity: 'hungry-meow',
+  refractoryMs: 38_000,
+  weight(ctx) {
+    if (ctx.mood.hunger < 0.6 || ctx.mood.annoyed > 0.3) return 0;
+    return 0.5 + (ctx.mood.hunger - 0.6) * 5;
+  },
+  enter(ctx) {
+    ctx.startActivity('hungry-meow', 3600, { priority: 1, force: true });
+    if (ctx.pointer.x != null && Math.abs(ctx.pointer.x - ctx.pos.x) > 20) {
+      ctx.setFacing(ctx.pointer.x > ctx.pos.x ? 1 : -1);
+    }
+    ctx.state.meows = 0;
+    ctx.state.nextMeowAt = ctx.now + 380;
+    ctx.state.mouthUntil = 0;
+  },
+  step(ctx) {
+    const meows = (ctx.state.meows as number) || 0;
+    const wanted = ctx.mood.hunger > 0.85 ? 3 : 2;
+    if (meows < wanted && ctx.now >= ((ctx.state.nextMeowAt as number) || 0)) {
+      ctx.state.meows = meows + 1;
+      ctx.state.nextMeowAt = ctx.now + 1050;
+      ctx.state.mouthUntil = ctx.now + 430;
+      ctx.playSound('meow', 0.75 + ctx.mood.hunger * 0.45);
+      ctx.emitEmote('hungry', '#d69049');
+      ctx.impulseSquash(1.1);
+    }
+  },
+  resolveVisual(ctx) {
+    if (ctx.now < ((ctx.state.mouthUntil as number) || 0)) return { pose: 'yawn1' };
+    return { pose: 'sit', breath: Math.sin(ctx.now / 560) * 0.018 };
+  },
+});
+
+/**
+ * Chattering ("咔咔咔"): the frustrated jaw-click cats make at prey they can see but cannot reach —
+ * here, a cursor fluttering well above their head.
+ */
+export const chatterBehavior = defineBehavior({
+  id: 'chatter',
+  label: '对空咔咔',
+  activity: 'chatter',
+  tempo: 'active',
+  relieves: { boredom: 0.2 },
+  refractoryMs: 70_000,
+  weight(ctx) {
+    if (ctx.pointer.x == null || ctx.pointer.y == null || ctx.pointer.idleMs > 2500) return 0;
+    if (ctx.pos.y - ctx.pointer.y < 150 || Math.abs(ctx.pointer.x - ctx.pos.x) > 380) return 0;
+    return 0.5 + ctx.species.temperament.playfulness * 0.5 + ctx.mood.boredom * 0.4;
+  },
+  enter(ctx) {
+    ctx.startActivity('chatter', 2700, { priority: 2, force: true });
+    if (ctx.pointer.x != null && Math.abs(ctx.pointer.x - ctx.pos.x) > 20) {
+      ctx.setFacing(ctx.pointer.x > ctx.pos.x ? 1 : -1);
+    }
+    ctx.state.nextClickAt = ctx.now + 320;
+    ctx.state.said = false;
+    ctx.excite(0.4);
+  },
+  step(ctx, elapsed) {
+    const inBurst = (elapsed > 320 && elapsed < 1000) || (elapsed > 1500 && elapsed < 2200);
+    if (inBurst && ctx.now >= ((ctx.state.nextClickAt as number) || 0)) {
+      ctx.state.nextClickAt = ctx.now + 120;
+      ctx.playSound('chirp', 0.6);
+      if (!ctx.state.said) {
+        ctx.state.said = true;
+        ctx.emitEmote('chatter', '#588976');
+      }
+    }
+  },
+  resolveVisual(ctx, elapsed) {
+    const inBurst = (elapsed > 320 && elapsed < 1000) || (elapsed > 1500 && elapsed < 2200);
+    return {
+      pose: 'sit',
+      shakeX: inBurst ? Math.sin(ctx.now / 20) * 0.7 : 0,
+      breath: Math.sin(ctx.now / 300) * 0.012,
+      tail: { twitch: 1, sway: 0 },
+    };
+  },
+});
+
+/**
  * Built-in Cat species with decoupled multi-coat skin support!
  * Defaults to the tuxedo cat ("奶牛猫") skin while supporting 8 built-in coats
  * via `<VPet species="cat" skin="tuxedo | orange | calico | siamese-seal | black | silver | ragdoll" />`.
@@ -88,6 +314,7 @@ export const catSpecies: PetSpeciesDefinition = definePet({
   palette: tuxedoCatSkin.palette,
   frames: tuxedoCatSkin.frames,
   eyeAnchors: tuxedoCatSkin.eyeAnchors,
+  rig: tuxedoCatSkin.rig,
   personality: {
     walkSpeed: 44,
     chaseSpeed: 84,
@@ -123,10 +350,16 @@ export const catSpecies: PetSpeciesDefinition = definePet({
       bellyTrap: ['反击!', '喵拳!'],
       ledgePeek: ['探头…', '俯瞰…'],
       pokeCursor: ['试探', '戳!'],
+      hungry: ['饿了喵', '开饭?', '罐罐呢'],
+      groom: ['舔舔', '洗脸中'],
+      bunt: ['蹭蹭', '♥', '盖章认领'],
+      slowBlink: ['眨…', '♥'],
+      chatter: ['咔咔咔', '够不着…'],
+      dream: ['…', '喵呜…', '梦见小鱼干'],
     }),
   },
   behaviors: {
-    extra: [kneadBehavior],
+    extra: [kneadBehavior, groomBehavior, headBuntBehavior, hungryMeowBehavior, chatterBehavior],
     propApproaches: ['walk', 'pounce', 'sprint'],
     hooks: {
       onTap(ctx, recentTapCount) {

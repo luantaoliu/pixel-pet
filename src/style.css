@@ -42,16 +42,17 @@
 }
 
 .pp-body {
+  position: relative;
   width: 100%;
   height: 100%;
   transform-origin: 50% 100%;
   will-change: transform;
 }
 
+/* Sized & offset inline: the canvas overhangs the hit box so the procedural tail is never clipped */
 .pp-body canvas {
   display: block;
-  width: 100%;
-  height: 100%;
+  position: absolute;
   image-rendering: pixelated;
   pointer-events: none;
 }

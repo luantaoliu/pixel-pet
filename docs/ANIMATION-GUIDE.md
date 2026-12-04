@@ -59,8 +59,18 @@
 
 ---
 
+### 7. 尾巴与眼睛是程序化的「第二层」动画
+- 姿势帧里的尾巴造型（`up` / `mid` / `sway` / `curl` / `low` / `puff` / 下垂）不再直接显示，而是作为**程序化尾巴的目标造型**：`quadruped-kit` 会为每个姿势额外产出「无尾身体帧 + 尾根锚点」，由 `TailRig`（8 段角弹簧链）在造型之间缓动，并叠加身体运动带来的拖尾/甩动。
+- 因此**切换只差尾巴的姿势（如 `sit` → `sitSway`）会得到平滑的抬尾过渡**；写新姿势时照常摆放尾巴图层即可，无需额外标注。
+- 情绪肢体语言集中在 `core/body-language.ts`（放松慢摆 / 专注抖尾尖 / 烦躁甩尾 / 开心颤抖 / 受惊炸毛 / 睡着松弛）；单个行为可在 `resolveVisual` 返回 `tail: { shape, sway, twitch, lash, quiver, puff, limp }` 覆盖。
+- 睁眼姿势的眨眼、慢眨眼、半眯、瞳孔缩放、视线偏移全部在渲染层完成（`EyeState`），**不要再为眨眼切换到 `blink` 姿势**；闭眼线颜色取自头部 `blink` 帧。
+- 走路帧由**位移**驱动（`physics.stridePhase`）：行为里返回任意 `walkN` 即可，大脑会换成与脚步对应的帧，原地被挡住时自动显示 `stand`。
+
+---
+
 ## 二、架构扩展原则（写新宠物 / 新动作必读）
 
 1. **通用姿势放 `quadruped-kit`**：四足通用新姿势全部在 `src/render/quadruped-kit.ts` 拼装，并声明在 `ExtendedPetPose` 与 `EXTENDED_POSE_FALLBACK` 中。这样所有皮肤自动生效，非四足宠物未实现时也会安全回退。
 2. **通用行为放 `builtins.ts`**：通过 `ctx.species.temperament`（高冷、混乱、贪玩、懒惰、傲娇）自动分化权重与表现，**禁止在 `brain.ts` 里写 `if (species.id === 'cat')` 硬编码**。
-3. **物种独有动作放 `species/*.ts` 的 `behaviors.extra`**：例如猫的踩奶（`knead`）放 `cat.ts`，狗的追尾巴（`tail-chase`）放 `dog.ts`。
+3. **物种独有动作放 `species/*.ts` 的 `behaviors.extra`**：例如猫的踩奶（`knead`）、舔毛（`groom`）、蹭蹭（`head-bunt`）放 `cat.ts`，狗的追尾巴（`tail-chase`）放 `dog.ts`。
+4. **行为要说明「为什么做」**：用 `relieves` 声明它满足哪项需求、`tempo` 声明它偏活跃还是偏休息、`leadsTo` / `ETHOGRAM` 声明自然的先后衔接、`refractoryMs` 声明多久不想重复；选择逻辑在 `core/behavior-selector.ts`，需求模型在 `core/drives.ts`，**不要在行为的 `weight` 里重复实现这些通用因素**。

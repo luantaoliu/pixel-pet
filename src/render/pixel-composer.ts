@@ -2,12 +2,18 @@ import type {
   CorePetPose,
   EyeAnchor,
   ExtendedPetPose,
+  EyeState,
   PetPalette,
   PetPose,
   PetSkinDefinition,
   PetSpeciesDefinition,
   PixelGrid,
+  TailAnchor,
 } from '../types';
+import type { TailRaster } from './tail-rig';
+
+/** Extra logical pixels around the sprite grid so a swinging tail is never clipped. */
+export const SPRITE_PAD = { x: 7, top: 6, bottom: 4 } as const;
 
 export interface PixelLayer {
   grid: PixelGrid;
@@ -125,13 +131,26 @@ export function prerenderGrid(grid: PixelGrid, palette: PetPalette): HTMLCanvasE
   return canvas;
 }
 
+export interface CompiledTailRig {
+  /** Tail-less twins of the frames whose tail is simulated. */
+  bodyCanvases: Partial<Record<PetPose, HTMLCanvasElement>>;
+  anchors: Partial<Record<PetPose, TailAnchor>>;
+  length: number;
+  /** Base-to-tip fill colors. */
+  rampColors: string[];
+  outlineColor: string;
+}
+
 export interface CompiledSpeciesSprites {
   species: PetSpeciesDefinition;
   skinId: string | null;
   skinName: string;
+  palette: PetPalette;
   frames: Partial<Record<PetPose, PixelGrid>>;
   eyeAnchors?: Partial<Record<PetPose, readonly EyeAnchor[]>>;
   canvases: Partial<Record<PetPose, HTMLCanvasElement>>;
+  /** Present when the skin/species ships a procedural tail rig. */
+  tail: CompiledTailRig | null;
 }
 
 /** Compiles all defined poses for a species + optional skin override into cached offscreen canvases. */
@@ -142,6 +161,7 @@ export function compileSpeciesSprites(
   const palette = skin?.palette ?? species.palette;
   const frames = skin?.frames ?? species.frames;
   const eyeAnchors = skin?.eyeAnchors ?? species.eyeAnchors;
+  const rig = skin ? skin.rig : species.rig;
 
   const canvases: Partial<Record<PetPose, HTMLCanvasElement>> = {};
   for (const pose of Object.keys(frames) as PetPose[]) {
@@ -151,51 +171,162 @@ export function compileSpeciesSprites(
     }
   }
 
+  let tail: CompiledTailRig | null = null;
+  if (rig && rig.tail.ramp.length > 0) {
+    const bodyCanvases: Partial<Record<PetPose, HTMLCanvasElement>> = {};
+    for (const pose of Object.keys(rig.bodyFrames) as PetPose[]) {
+      const grid = rig.bodyFrames[pose];
+      if (grid && rig.tailAnchors[pose]) bodyCanvases[pose] = prerenderGrid(grid, palette);
+    }
+    const fallback = palette.l ?? palette[rig.tail.ramp[0]] ?? '#888888';
+    tail = {
+      bodyCanvases,
+      anchors: rig.tailAnchors,
+      length: rig.tail.length,
+      rampColors: rig.tail.ramp.map(token => palette[token] ?? fallback),
+      outlineColor: palette[rig.tail.outline] ?? '#222222',
+    };
+  }
+
   return {
     species,
     skinId: skin?.id ?? null,
     skinName: skin?.name ?? species.name,
+    palette,
     frames,
     eyeAnchors,
     canvases,
+    tail,
   };
 }
 
+const OPEN_EYES: EyeState = Object.freeze({ lookX: 0, lookY: 0, dilation: 0.4, lid: 0 });
+
+function luminance(hex: string): number {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!m) return 0;
+  return (0.2126 * parseInt(m[1], 16) + 0.7152 * parseInt(m[2], 16) + 0.0722 * parseInt(m[3], 16)) / 255;
+}
+
+export interface DrawPetOptions {
+  /** Continuous eye state (gaze, pupil dilation, eyelids). A bare number is treated as legacy horizontal gaze. */
+  eyes?: EyeState | number;
+  /** Rasterized procedural tail for this frame (drawn beneath the tail-less body). */
+  tail?: TailRaster | null;
+}
+
+/** True when `pose` can be drawn with the procedural tail (tail-less frame + anchor available). */
+export function resolveTailAnchor(compiled: CompiledSpeciesSprites, requestedPose: PetPose): TailAnchor | null {
+  if (!compiled.tail) return null;
+  const pose = resolveAvailablePose(compiled.frames, requestedPose);
+  return compiled.tail.bodyCanvases[pose] ? compiled.tail.anchors[pose] ?? null : null;
+}
+
+function drawEyes(
+  ctx: CanvasRenderingContext2D,
+  compiled: CompiledSpeciesSprites,
+  anchors: readonly EyeAnchor[],
+  eyes: EyeState,
+  ps: number
+): void {
+  const shiftX = Math.max(-0.5, Math.min(0.5, eyes.lookX * 0.45));
+  const shiftY = Math.max(-0.3, Math.min(0.3, eyes.lookY * 0.3));
+  const dilation = Math.max(0, Math.min(1, eyes.dilation));
+  const lid = Math.max(0, Math.min(1, eyes.lid));
+
+  for (const eye of anchors) {
+    const baseW = (eye.width ?? 2) * ps;
+    const baseH = (eye.height ?? 1.5) * ps;
+    const hasIris = !!eye.slitColor || luminance(eye.pupilColor) > 0.3;
+    // Dark-eyed coats have no visible iris: the whole eye swells slightly instead
+    const grow = hasIris ? 1 : 0.92 + 0.2 * dilation;
+    const w = Math.round(baseW * grow);
+    const h = Math.round(baseH * grow);
+    const ex = Math.round((eye.x + shiftX) * ps - (w - baseW) / 2);
+    const ey = Math.round((eye.y + shiftY) * ps - (h - baseH) / 2);
+
+    if (lid >= 0.86) {
+      // Closed: a single contented line, reusing the hand-drawn blink color
+      ctx.fillStyle = (eye.lidToken && compiled.palette[eye.lidToken]) || eye.pupilColor;
+      const lineH = Math.max(1, Math.round(ps * 0.5));
+      ctx.fillRect(ex, ey + h - lineH - Math.round(ps * 0.25), w, lineH);
+      continue;
+    }
+
+    const cut = Math.round(h * lid);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ex, ey + cut, w, h - cut);
+    ctx.clip();
+
+    ctx.fillStyle = eye.pupilColor;
+    ctx.fillRect(ex, ey, w, h);
+
+    if (hasIris) {
+      const pw = Math.max(2, Math.round(w * (0.26 + 0.62 * dilation)));
+      const ph = Math.round(h * (0.86 + 0.14 * dilation));
+      const px = Math.round(ex + (w - pw) / 2 + shiftX * ps * 0.35);
+      const py = ey + Math.round((h - ph) / 2);
+      ctx.fillStyle = eye.slitColor ?? '#15110e';
+      ctx.fillRect(Math.max(ex, Math.min(ex + w - pw, px)), py, pw, ph);
+    }
+
+    if (eye.sparkleColor) {
+      ctx.fillStyle = eye.sparkleColor;
+      ctx.fillRect(
+        Math.round(ex + (shiftX > 0 ? w - ps * 0.75 : 0)),
+        ey,
+        Math.max(1, Math.round(ps * 0.75)),
+        Math.max(1, Math.round(ps * 0.6))
+      );
+    }
+    ctx.restore();
+  }
+}
+
+/**
+ * Draws one pose into a canvas padded by `SPRITE_PAD` logical pixels
+ * (procedural tail underneath, then the body, then live eyes on top).
+ */
 export function drawPetPose(
   ctx: CanvasRenderingContext2D,
   compiled: CompiledSpeciesSprites,
   requestedPose: PetPose,
-  lookOffset: number
+  options: DrawPetOptions | number = {}
 ): void {
   const { species, frames, eyeAnchors, canvases } = compiled;
+  const opts: DrawPetOptions = typeof options === 'number' ? { eyes: options } : options;
   const pose = resolveAvailablePose(frames, requestedPose);
-  const src = canvases[pose] ?? canvases.loaf;
-  if (!src) return;
   const ps = species.pixelSize;
+  const tailRig = compiled.tail;
+  const useTail = !!(opts.tail && tailRig && tailRig.bodyCanvases[pose] && tailRig.anchors[pose]);
+  const src = (useTail ? tailRig!.bodyCanvases[pose] : canvases[pose]) ?? canvases.loaf;
+  if (!src) return;
 
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.translate(SPRITE_PAD.x * ps, SPRITE_PAD.top * ps);
+
+  if (useTail) {
+    const { fill, outline } = opts.tail!;
+    ctx.fillStyle = tailRig!.outlineColor;
+    for (let i = 0; i < outline.length; i += 2) {
+      ctx.fillRect(outline[i] * ps, outline[i + 1] * ps, ps, ps);
+    }
+    const ramp = tailRig!.rampColors;
+    for (let i = 0; i < fill.length; i += 3) {
+      ctx.fillStyle = ramp[fill[i + 2]] ?? ramp[0];
+      ctx.fillRect(fill[i] * ps, fill[i + 1] * ps, ps, ps);
+    }
+  }
+
   ctx.drawImage(src, 0, 0, species.grid.width * ps, species.grid.height * ps);
 
   const anchors: readonly EyeAnchor[] | undefined = eyeAnchors?.[pose];
   if (anchors && anchors.length > 0) {
-    const shiftX = Math.max(-0.5, Math.min(0.5, lookOffset * 0.45));
-    for (const eye of anchors) {
-      const w = (eye.width ?? 2) * ps;
-      const h = (eye.height ?? 1.5) * ps;
-      const ex = (eye.x + shiftX) * ps;
-      const ey = eye.y * ps;
-      ctx.fillStyle = eye.pupilColor;
-      ctx.fillRect(Math.round(ex), Math.round(ey), Math.round(w), Math.round(h));
-      if (eye.sparkleColor) {
-        ctx.fillStyle = eye.sparkleColor;
-        ctx.fillRect(
-          Math.round(ex + (shiftX > 0 ? w - ps * 0.75 : 0)),
-          Math.round(ey),
-          Math.max(1, Math.round(ps * 0.75)),
-          Math.max(1, Math.round(ps * 0.6))
-        );
-      }
-    }
+    const eyes: EyeState =
+      typeof opts.eyes === 'number' ? { ...OPEN_EYES, lookX: opts.eyes } : opts.eyes ?? OPEN_EYES;
+    drawEyes(ctx, compiled, anchors, eyes, ps);
   }
 }

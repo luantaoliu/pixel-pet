@@ -397,6 +397,88 @@ body {
   line-height: 1;
 }
 
+.pg-notice {
+  padding: 8px 16px;
+  border-bottom: 2px solid #e7eee2;
+  background: #fff6e2;
+  color: #7a4d14;
+  font-size: 12px;
+}
+
+.pg-notice[hidden] {
+  display: none;
+}
+
+/* Inner-state panel: live needs + last decision breakdown */
+.pg-mind {
+  padding: 10px 16px 12px;
+  border-top: 2px solid #e7eee2;
+}
+
+.pg-mind-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.pg-mind-now {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.pg-meters {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.pg-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  cursor: help;
+}
+
+.pg-meter-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pg-meter-track {
+  display: block;
+  height: 8px;
+  border: 2px solid var(--border);
+  border-radius: 99px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.pg-meter-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent-hi);
+  transition: width 240ms linear, background-color 240ms ease;
+}
+
+.pg-meter-fill.is-urgent {
+  background: #d9763b;
+}
+
+.pg-mind-why {
+  margin-top: 8px;
+  min-height: 17px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Compact Footer + Smooth Animated Caret Input (100ms) */
 .pg-foot {
   display: flex;
@@ -569,6 +651,12 @@ body {
 @media (max-width: 680px) {
   .pg-hotbar {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .pg-meters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .pg-mind-why {
+    white-space: normal;
   }
   .pg-foot {
     flex-direction: column;

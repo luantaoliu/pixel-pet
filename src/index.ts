@@ -60,6 +60,8 @@ export {
 } from './species/registry';
 export { defineProp, registerProp, getPropDefinition, listPropDefinitions } from './props/registry';
 export { createQuadrupedKit, hasQuadrupedPalette } from './render/quadruped-kit';
+export { TailRig, NEUTRAL_TAIL, tailShapeAngle } from './render/tail-rig';
+export type { TailRaster, TailStepInput } from './render/tail-rig';
 export type {
   QuadrupedBodyOverrides,
   QuadrupedHeadSet,
@@ -77,7 +79,14 @@ export {
 export type { PixelLayer, CompiledSpeciesSprites } from './render/pixel-composer';
 
 // Default Cat species & 7 built-in cat skins
-export { catSpecies, kneadBehavior } from './species/cat';
+export {
+  catSpecies,
+  kneadBehavior,
+  groomBehavior,
+  headBuntBehavior,
+  hungryMeowBehavior,
+  chatterBehavior,
+} from './species/cat';
 export {
   catSkins,
   tuxedoCatSkin,
@@ -103,6 +112,9 @@ export {
 
 // Core primitives
 export { DampedSpring } from './core/spring';
+export { DriveSystem, circadianActivity, driveUrgency, DRIVE_NAMES } from './core/drives';
+export { ETHOGRAM, scoreBehaviors } from './core/behavior-selector';
+export type { BehaviorMemory, ScoredBehavior } from './core/behavior-selector';
 export { SoundEngine } from './core/sound';
 export { PetHub, globalPetHub, type PeerSnapshot, type PeerSocialKind } from './core/pet-hub';
 export { PlatformRegistry, platformRegistry, VIEWPORT_FLOOR_ID } from './core/platform-registry';
@@ -113,8 +125,10 @@ export type {
   AutonomousBehaviorSpec,
   BehaviorContext,
   CorePetPose,
+  DriveName,
   ExtendedPetPose,
   EyeAnchor,
+  EyeState,
   LandingSummary,
   PetActivity,
   PetBehaviorConfig,
@@ -132,7 +146,9 @@ export type {
   PetSkinDefinition,
   PetSnapshot,
   PetSpeciesDefinition,
+  PetSpriteRig,
   PetTemperament,
+  PetThought,
   PixelGrid,
   PlatformSurface,
   PropApproachStyle,
@@ -142,5 +158,8 @@ export type {
   PropKind,
   PropPhysicsConfig,
   SoundEffectName,
+  TailAnchor,
+  TailIntent,
+  TailShape,
   WorldLayout,
 } from './types';

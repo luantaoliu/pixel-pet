@@ -430,10 +430,11 @@ describe('PetBrain core interactions & physics', () => {
     const rig = createRig();
     const now = { t: 1000 };
     expect(rig.brain.triggerBehavior('wander', layoutWithCard, now.t)).toBe(true);
+    // The walk cycle follows distance travelled (no foot sliding), so the body has to actually move
     const poses = new Set<string>();
     for (let i = 0; i < 18; i++) {
-      now.t += 55;
-      poses.add(rig.brain.resolveVisual(now.t).pose);
+      advance(rig, layoutWithCard, 55, now);
+      if (rig.brain.activity === 'wander') poses.add(rig.brain.resolveVisual(now.t).pose);
     }
     for (const expected of ['walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6']) {
       expect(poses.has(expected)).toBe(true);
@@ -607,12 +608,11 @@ describe('PetBrain core interactions & physics', () => {
     }
   });
 
-  it('removes groom and beg, plays slower sneeze, and runs multi-minute curl-ball with probabilistic disturbance', () => {
+  it('keeps beg removed, plays slower sneeze, and runs multi-minute curl-ball with probabilistic disturbance', () => {
     const rig = createRig();
     const now = { t: 1000 };
 
-    // Groom and beg have been removed from built-in behaviors
-    expect(rig.brain.triggerBehavior('groom', layoutWithCard, now.t)).toBe(false);
+    // Beg stays removed (grooming is back as a need-driven cat behavior, covered in lifelike.test.ts)
     expect(rig.brain.triggerBehavior('beg', layoutWithCard, now.t)).toBe(false);
 
     // Sneeze is unhurried (3600ms) and cycles through inhale -> deep inhale -> explosive recoil

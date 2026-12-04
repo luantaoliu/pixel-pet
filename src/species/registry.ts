@@ -60,6 +60,12 @@ export const DEFAULT_EMOTES: PetEmotes = Object.freeze({
   ledgePeek: ['探头…', '张望…'],
   pokeCursor: ['试探', '戳!'],
   fetch: ['交货!', '掉落!'],
+  hungry: ['饿…', '开饭?', '咕噜~'],
+  groom: ['舔舔', '理毛中'],
+  bunt: ['蹭蹭', '♥'],
+  slowBlink: ['眨…', '♥'],
+  chatter: ['咔咔咔', '够不着…'],
+  dream: ['…', 'zZ'],
 });
 
 export function createEmotes(overrides?: Partial<PetEmotes>): PetEmotes {

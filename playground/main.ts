@@ -6,6 +6,8 @@ import { getAffectionHearts, renderPixelHeartsMarkup } from '../src/render/pixel
 
 let selectedSkin = 'tuxedo';
 let soundEnabled = true;
+// 'auto' follows the OS "reduce motion" setting; the 动效 switch overrides it either way
+let motionMode: 'auto' | 'always' | 'never' = 'auto';
 let leftShelfEnabled = true;
 let rightShelfEnabled = true;
 let codeOpen = false;
@@ -15,6 +17,7 @@ try {
   const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? 'null');
   if (saved && Object.values(catSkins).some(skin => skin.id === saved.skin)) selectedSkin = saved.skin;
   if (typeof saved?.sound === 'boolean') soundEnabled = saved.sound;
+  if (saved?.motion === 'always' || saved?.motion === 'never') motionMode = saved.motion;
   if (typeof saved?.leftShelf === 'boolean') leftShelfEnabled = saved.leftShelf;
   if (typeof saved?.rightShelf === 'boolean') rightShelfEnabled = saved.rightShelf;
 } catch { /* The playground also runs without local storage. */ }
@@ -24,6 +27,7 @@ function savePreferences(): void {
     localStorage.setItem(preferencesKey, JSON.stringify({
       skin: selectedSkin,
       sound: soundEnabled,
+      motion: motionMode,
       leftShelf: leftShelfEnabled,
       rightShelf: rightShelfEnabled,
     }));
@@ -72,8 +76,13 @@ app.innerHTML = `
         <div class="pg-segment" id="species-row"></div>
         <div class="pg-swatches" id="skin-pills"></div>
         <div class="pg-switches">
+          <button type="button" class="pg-switch is-on" id="toggle-motion" aria-pressed="true">动效</button>
           <button type="button" class="pg-switch is-on" id="toggle-sound" aria-pressed="true">音效</button>
         </div>
+      </div>
+
+      <div class="pg-notice" id="motion-notice" hidden>
+        系统开启了「减少动态效果」，小猫暂时保持静止。点右上角「动效」可以让它照常活动。
       </div>
 
       <div class="pg-hotbar">
@@ -89,6 +98,9 @@ app.innerHTML = `
 
       <div class="pg-behaviors">
         <span class="pg-behaviors-label">动作</span>
+        <button type="button" class="pg-act-btn" data-behavior="groom">舔毛</button>
+        <button type="button" class="pg-act-btn" data-behavior="head-bunt">蹭蹭</button>
+        <button type="button" class="pg-act-btn" data-behavior="hungry-meow">讨食</button>
         <button type="button" class="pg-act-btn" data-behavior="knead">踩奶</button>
         <button type="button" class="pg-act-btn" data-behavior="shake-off">甩毛</button>
         <button type="button" class="pg-act-btn" data-behavior="sneeze">打喷嚏</button>
@@ -100,6 +112,15 @@ app.innerHTML = `
         <button type="button" class="pg-act-btn" data-behavior="curl-ball">蜷毛球</button>
         <button type="button" class="pg-act-btn" data-behavior="nod-off">打盹</button>
       </div>
+
+      <section class="pg-mind" aria-label="猫的内心状态">
+        <div class="pg-mind-head">
+          <span class="pg-behaviors-label">内心</span>
+          <span class="pg-mind-now" id="mind-now">…</span>
+        </div>
+        <div class="pg-meters" id="mind-meters"></div>
+        <div class="pg-mind-why" id="mind-why"></div>
+      </section>
 
       <div class="pg-foot">
         <div class="pg-smooth-input" id="smooth-input">
@@ -142,6 +163,8 @@ const rightShelfEl = document.getElementById('shelf-right')!;
 const toggleLeftShelfBtn = document.getElementById('toggle-left-shelf')!;
 const toggleRightShelfBtn = document.getElementById('toggle-right-shelf')!;
 const toggleSoundBtn = document.getElementById('toggle-sound')!;
+const toggleMotionBtn = document.getElementById('toggle-motion')!;
+const motionNoticeEl = document.getElementById('motion-notice')!;
 const codeDrawerEl = document.getElementById('code-drawer')!;
 const toggleCodeBtn = document.getElementById('toggle-code')!;
 
@@ -269,11 +292,32 @@ primaryPet = createPet({
   species: 'cat',
   skin: selectedSkin,
   sound: soundEnabled,
+  reducedMotion: motionMode,
   contextMenu: true,
   propDrop: { enabled: true, interval: [22000, 38000] },
 });
 
+function renderMotionSwitch(): void {
+  const still = !!primaryPet?.getState().reducedMotion;
+  toggleMotionBtn.classList.toggle('is-on', !still);
+  toggleMotionBtn.setAttribute('aria-pressed', String(!still));
+  // Only explain when the stillness comes from the OS setting, not from the user's own click
+  motionNoticeEl.hidden = !(still && motionMode === 'auto');
+}
+renderMotionSwitch();
+window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', renderMotionSwitch);
+
+toggleMotionBtn.addEventListener('click', () => {
+  motionMode = primaryPet?.getState().reducedMotion ? 'never' : 'always';
+  primaryPet?.setReducedMotion(motionMode);
+  savePreferences();
+  renderMotionSwitch();
+});
+
 renderSpeciesAndSkins();
+
+// Handy for poking at the pet from the devtools console: `pixelPet.triggerBehavior('groom')`
+(window as unknown as { pixelPet?: PetController }).pixelPet = primaryPet;
 
 document.querySelectorAll<HTMLButtonElement>('[data-prop]').forEach(btn => {
   btn.addEventListener('click', () => primaryPet?.dropProp(btn.dataset.prop));
@@ -344,9 +388,69 @@ document.getElementById('copy-code')!.addEventListener('click', async () => {
   setTimeout(() => (btn.textContent = '复制代码'), 1500);
 });
 
+// "Inner state" panel: live needs, what holds its attention, and why it picked its last behavior
+const METERS: ReadonlyArray<{ key: 'energy' | 'hunger' | 'boredom' | 'grooming' | 'social' | 'arousal'; label: string; hint: string }> = [
+  { key: 'energy', label: '精力', hint: '清醒时慢慢消耗，睡觉恢复；太低会打瞌睡' },
+  { key: 'hunger', label: '饥饿', hint: '随时间上涨，只有小鱼干能降下来；饿了会喵喵讨食' },
+  { key: 'boredom', label: '无聊', hint: '没得玩就上涨；跑酷、抓虫、玩道具会降下来' },
+  { key: 'grooming', label: '想理毛', hint: '吃完、摔跤、被拎起后上涨；舔毛洗脸后清零' },
+  { key: 'social', label: '想陪伴', hint: '没人理就上涨；撸毛、蹭蹭后降下来' },
+  { key: 'arousal', label: '兴奋', hint: '被光标/道具吸引时飙升，几秒内回落（瞳孔会放大）' },
+];
+const ACTIVITY_LABELS: Record<string, string> = {
+  rest: '揣手趴着', 'idle-stand': '站着发呆', sit: '端坐', 'nod-off': '打瞌睡', sleep: '睡觉', wander: '闲逛',
+  jump: '跳跃', fall: '下落', held: '被拎起', boing: '被戳弹起', celebrate: '庆祝', purr: '呼噜', 'belly-trap': '翻肚皮',
+  angry: '炸毛', sulk: '冷战', startle: '受惊', dizzy: '眩晕', bonk: '被砸头', groom: '舔毛洗脸', stretch: '伸懒腰',
+  knead: '踩奶', 'shake-off': '甩毛', 'scratch-ear': '挠耳朵', yawn: '打哈欠', sunbathe: '晒猫饼', sneeze: '打喷嚏',
+  'curl-ball': '蜷成毛球', 'box-hide': '钻纸箱', 'push-prop': '推杯子', zoomies: '跑酷', 'phantom-hunt': '抓隐形虫',
+  'ledge-peek': '边缘探头', 'poke-cursor': '试探光标', 'head-bunt': '蹭蹭', 'hungry-meow': '喵喵讨食', chatter: '对空咔咔',
+  'peer-greet': '打招呼', 'seek-attention': '求关注', 'chase-prop': '追道具', 'pounce-prop': '飞扑', 'crouch-prop': '蓄力',
+  'bat-prop': '拍道具', 'swat-prop': '拍飞', 'eat-prop': '吃小鱼干',
+};
+const ATTENTION_LABELS: Record<string, string> = { cursor: '盯着光标', prop: '盯着道具', peer: '看同伴', typing: '看你打字', point: '凝视' };
+const URGE_LABELS: Record<string, string> = { hunger: '饿了', boredom: '无聊', grooming: '想理毛', social: '想要陪伴', sleep: '困了' };
+
+const mindNowEl = document.getElementById('mind-now')!;
+const mindWhyEl = document.getElementById('mind-why')!;
+const mindMetersEl = document.getElementById('mind-meters')!;
+const meterFills = new Map<string, HTMLElement>();
+for (const meter of METERS) {
+  const row = document.createElement('div');
+  row.className = 'pg-meter';
+  row.title = meter.hint;
+  row.innerHTML = `<span class="pg-meter-label">${meter.label}</span><span class="pg-meter-track"><span class="pg-meter-fill" data-meter="${meter.key}"></span></span>`;
+  mindMetersEl.appendChild(row);
+  meterFills.set(meter.key, row.querySelector<HTMLElement>('.pg-meter-fill')!);
+}
+let lastThoughtKey = '(unset)';
+
 setInterval(() => {
   const s = primaryPet?.getState();
   if (!s) return;
+  for (const meter of METERS) {
+    const level = s.mood[meter.key];
+    const fill = meterFills.get(meter.key)!;
+    fill.style.width = `${Math.round(level * 100)}%`;
+    // Energy is good when full; every other meter is a need that gets urgent as it fills
+    fill.classList.toggle('is-urgent', meter.key === 'energy' ? level < 0.42 : meter.key !== 'arousal' && level >= 0.6);
+  }
+  const attention = s.attention && s.attention !== 'none' ? ` · ${ATTENTION_LABELS[s.attention] ?? ''}` : '';
+  mindNowEl.textContent = `${ACTIVITY_LABELS[s.activity] ?? s.activity}${attention}`;
+  const thought = s.thought;
+  const thoughtKey = thought ? `${thought.chosenId}:${thought.candidates.map(c => c.id).join(',')}` : '';
+  if (thoughtKey !== lastThoughtKey) {
+    lastThoughtKey = thoughtKey;
+    if (!thought) {
+      mindWhyEl.textContent = '还没自己拿过主意…';
+    } else {
+      const odds = thought.candidates
+        .slice(0, 4)
+        .map(c => `${c.label} ${Math.round(c.score * 100)}%`)
+        .join(' · ');
+      const urge = thought.urge ? ` ｜ 当时最惦记：${URGE_LABELS[thought.urge]}` : '';
+      mindWhyEl.textContent = `上次决定：${thought.chosenLabel}${odds ? ` ← 候选 ${odds}` : ''}${urge}`;
+    }
+  }
   if (s.propScores) {
     statusTextEl.title = `精力 ${Math.round(s.mood.energy * 100)}% · 玩道具 ${s.propScores.play.toFixed(2)} / 自由活动 ${s.propScores.leave.toFixed(2)}`;
   }

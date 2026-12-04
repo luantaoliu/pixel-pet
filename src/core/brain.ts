@@ -3,16 +3,29 @@ import type {
   ActivityTransitionOptions,
   AutonomousBehaviorSpec,
   BehaviorContext,
+  EyeState,
   PetActivity,
   PetEmotes,
   PetMoodState,
   PetPose,
   PetReactionSignal,
   PetSpeciesDefinition,
+  PetThought,
   PlatformSurface,
   SoundEffectName,
+  TailIntent,
   WorldLayout,
 } from '../types';
+import {
+  createBehaviorMemory,
+  describeDecision,
+  pickScored,
+  rememberActivity,
+  scoreBehaviors,
+  type BehaviorMemory,
+} from './behavior-selector';
+import { resolvePupilDilation, resolveTailIntent } from './body-language';
+import { circadianActivity, DRIVE_NAMES, DriveSystem } from './drives';
 import type { ParticleSystem } from './particle-system';
 import type { PeerSnapshot, PeerSocialKind } from './pet-hub';
 import type { LandingEvent, PetPhysics } from './physics';
@@ -37,8 +50,22 @@ export interface PetBrainOptions {
   speed?: number;
   durations?: Partial<Record<PetActivity, number | [number, number]>>;
   decisionInterval?: [number, number];
+  /** Multiplier on how fast needs (hunger / boredom / grooming / social) build up; 0 disables them. */
+  metabolism?: number;
   /** Injectable clock hour provider (0..23) for deterministic testing. */
   getHour?: () => number;
+}
+
+export type AttentionTarget = 'none' | 'cursor' | 'prop' | 'peer' | 'typing' | 'point';
+
+export interface PetVisual {
+  pose: PetPose;
+  breath: number;
+  shakeX: number;
+  /** Body language for the procedural tail. */
+  tail: TailIntent;
+  /** Extra eyelid closure requested by the active behavior (0..1). */
+  lid: number;
 }
 
 /** 瞬时反射类动作：保持轻快，不被 speed 拖成慢动作 */
@@ -49,6 +76,24 @@ const SNAPPY_ACTIVITIES: ReadonlySet<PetActivity> = new Set([
   'dizzy',
 ]);
 
+/** Filler states that say nothing about what the pet was "up to" (ignored by ethogram chaining). */
+const FLOW_NEUTRAL: ReadonlySet<PetActivity> = new Set([
+  'rest',
+  'idle-stand',
+  'sit',
+  'crouch-prop',
+  'jump',
+  'boing',
+  'startle',
+  'peer-greet',
+]);
+
+/** States in which the pet is free to notice things, blink slowly, or catch its breath. */
+const AT_EASE: ReadonlySet<PetActivity> = new Set(['rest', 'sit', 'idle-stand']);
+
+const WALK_CYCLE: readonly PetPose[] = ['walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6'];
+const WALK_POSES: ReadonlySet<PetPose> = new Set(WALK_CYCLE);
+
 /**
  * Slim, composable behavioral state machine.
  * Delegates prop pursuit/swatting to PropAI, autonomous quirks to BehaviorSpecs,
@@ -56,7 +101,26 @@ const SNAPPY_ACTIVITIES: ReadonlySet<PetActivity> = new Set([
  */
 export class PetBrain implements PropAIHost {
   species: PetSpeciesDefinition;
-  readonly mood: PetMoodState = { affection: 0.35, annoyed: 0, energy: 0.85 };
+  readonly mood: PetMoodState = {
+    affection: 0.35,
+    annoyed: 0,
+    energy: 0.85,
+    hunger: 0.3,
+    boredom: 0.35,
+    grooming: 0.25,
+    social: 0.3,
+    arousal: 0.15,
+  };
+  /** Homeostatic needs + arousal that motivate behavior selection. */
+  readonly drives: DriveSystem;
+  /** What it did recently (habituation + ethogram chaining). */
+  readonly memory: BehaviorMemory = createBehaviorMemory();
+  /** Smoothed eye state rendered on open-eyed poses. */
+  readonly eyes: EyeState = { lookX: 0, lookY: 0, dilation: 0.4, lid: 0 };
+  /** Breakdown of the latest autonomous decision. */
+  thought: PetThought | null = null;
+  /** What currently holds its gaze. */
+  attention: AttentionTarget = 'none';
   circadian: boolean;
   pounceCursor: boolean;
   speed: number;
@@ -76,6 +140,23 @@ export class PetBrain implements PropAIHost {
   private nextDecisionAt = 0;
   private nextBlinkAt = 0;
   private blinkUntil = 0;
+  private blinkStartAt = -Infinity;
+  private slowBlinkStartAt = -Infinity;
+  private lidBase = 0;
+  private lookTargetX = 0;
+  private lookTargetY = 0;
+  private gazeHold: { x: number; y: number | null; until: number } | null = null;
+  private cursorInterest = 0;
+  private cursorHabituation = 0;
+  private cursorWatching = false;
+  private idleGlanceY = 0;
+  private circadianNow = 0.8;
+  private hourNow: number | null = null;
+  private exertion = 0;
+  private pantPhase = 0;
+  private nextDreamAt = 0;
+  private dreamUntil = 0;
+  private queuedBehavior: { id: string; notBefore: number; expiresAt: number } | null = null;
   private nextSleepZAt = 0;
   private coyoteFallAt: number | null = null;
   private pendingJump: { surface: PlatformSurface; x: number; triggerAt: number; pounce: boolean } | null = null;
@@ -115,11 +196,17 @@ export class PetBrain implements PropAIHost {
     this.decisionInterval = options?.decisionInterval ?? [8500, 16000];
     this.getHour = options?.getHour ?? (() => new Date().getHours());
     this.propAI = new PropAI(physics, props, particles);
+    this.drives = new DriveSystem(this.mood, options?.metabolism ?? 1);
+    this.hourNow = this.circadian ? this.getHour() : null;
+    this.circadianNow = circadianActivity(this.hourNow);
 
     const now = performance.now();
     this.lastUserInteractionAt = now;
     this.lastPointerMoveAt = now - 5000;
-    this.nextDecisionAt = now + randomRange(5500, 9500) / this.speed;
+    // First decision comes a little early so a fresh pet feels alive (but still honors a custom interval)
+    const [minDecision, maxDecision] = this.decisionInterval;
+    this.nextDecisionAt =
+      now + clamp(randomRange(5500, 9500), minDecision * 0.65, Math.max(minDecision, maxDecision)) / this.speed;
     this.nextBlinkAt = now + randomRange(2200, 5000);
     this.nextIdleGlanceAt = now + randomRange(3200, 6200);
     this.slot = {
@@ -213,12 +300,18 @@ export class PetBrain implements PropAIHost {
     return Math.max(150, fallbackMs / this.speed);
   }
 
-  private nextIdleDelay(): number {
+  private nextIdleDelay(now: number): number {
     const [min, max] = this.decisionInterval;
     if (this.mood.energy < 0.42) {
       return randomRange(Math.min(min, 2400), Math.min(max, 4200));
     }
-    return randomRange(min, Math.max(min, max)) / this.speed;
+    // A pressing need or a wired mood shortens the daydreaming between decisions.
+    // Needs only a human can satisfy (food, company) just make it restless while someone is around.
+    const someoneAround = now - this.lastUserInteractionAt < 45_000;
+    let pressing = Math.max(this.mood.boredom, this.mood.grooming);
+    if (someoneAround) pressing = Math.max(pressing, this.mood.hunger, this.mood.social);
+    const hurry = 1 - clamp((pressing - 0.55) / 0.45, 0, 1) * 0.4 - this.mood.arousal * 0.25;
+    return (randomRange(min, Math.max(min, max)) / this.speed) * clamp(hurry, 0.45, 1);
   }
 
   enter(
@@ -232,6 +325,10 @@ export class PetBrain implements PropAIHost {
       return false;
     }
     const resolvedDuration = this.resolveDuration(activity, durationMs);
+    const previous = this.slot;
+    if (previous.activity !== activity && !FLOW_NEUTRAL.has(previous.activity)) {
+      rememberActivity(this.memory, previous.activity, now, previous.behaviorSpec ?? null);
+    }
     this.slot = {
       activity,
       startedAt: now,
@@ -270,6 +367,7 @@ export class PetBrain implements PropAIHost {
       speed: this.speed,
       quietMs: now - this.lastUserInteractionAt,
       hour: this.circadian ? this.getHour() : null,
+      circadian: this.circadianNow,
       pointer: {
         x: this.pointerX,
         y: this.pointerY,
@@ -285,6 +383,13 @@ export class PetBrain implements PropAIHost {
         this.physics.facing = dir;
       },
       walkStep: speed => this.physics.walkStep(speed * this.speed, dt, currentSurface),
+      lunge: speed => this.physics.lunge(speed * this.speed),
+      lookAt: (x, y = null, holdMs = 1200) => {
+        this.gazeHold = x == null ? null : { x, y, until: now + holdMs };
+      },
+      slowBlink: () => this.startSlowBlink(now),
+      excite: amount => this.drives.excite(amount),
+      relieve: (drive, amount) => this.drives.relieve(drive, amount),
       setSquashTarget: target => {
         this.physics.squash.target = target;
       },
@@ -303,7 +408,7 @@ export class PetBrain implements PropAIHost {
       startActivity: (act, dur, opts) => this.enter(act, dur, now, opts),
       endActivity: (next = 'rest', dur = 5000) => {
         this.enter(next, dur, now, { force: true });
-        this.nextDecisionAt = now + this.nextIdleDelay();
+        this.nextDecisionAt = now + this.nextIdleDelay(now);
       },
       adjustAffection: delta => this.adjustAffection(delta),
       emitEmote: (key, color = '#e07569', overrideText) => {
@@ -354,17 +459,52 @@ export class PetBrain implements PropAIHost {
   // ---------------------------------------------------------------------------
 
   onPointerTrack(clientX: number, clientY: number, now: number): void {
-    const moved =
-      this.pointerX == null ||
-      this.pointerY == null ||
-      Math.hypot(clientX - this.pointerX, clientY - this.pointerY) > 4;
+    const travelled =
+      this.pointerX == null || this.pointerY == null
+        ? null
+        : Math.hypot(clientX - this.pointerX, clientY - this.pointerY);
+    const moved = travelled === null || travelled > 4;
+    if (!moved) return;
     this.pointerX = clientX;
     this.pointerY = clientY;
-    if (moved) {
-      this.lastPointerMoveAt = now;
-      this.lastUserInteractionAt = now;
-      this.maybeTriggerCursorPounce(clientX, clientY, now);
+    this.lastPointerMoveAt = now;
+    this.lastUserInteractionAt = now;
+    if (travelled !== null) this.noteCursorMotion(clientX, clientY, travelled);
+    this.maybeTriggerCursorPounce(clientX, clientY, now);
+  }
+
+  /** Movement near the pet is interesting; the more of it (and the closer), the harder it is to ignore. */
+  private noteCursorMotion(clientX: number, clientY: number, travelled: number): void {
+    const head = this.headPoint();
+    const dist = Math.hypot(clientX - head.x, clientY - head.y);
+    if (dist > 360) return;
+    const proximity = 1 - dist / 420;
+    this.cursorInterest = clamp(this.cursorInterest + clamp(travelled / 220, 0, 0.3) * proximity, 0, 1);
+    const act = this.slot.activity;
+    if (act !== 'sleep' && act !== 'curl-ball' && act !== 'nod-off') {
+      this.drives.excite(clamp(travelled / 2600, 0, 0.03) * proximity);
     }
+  }
+
+  private headPoint(): { x: number; y: number } {
+    return { x: this.physics.x + this.physics.facing * 30, y: this.physics.y - 40 };
+  }
+
+  /**
+   * 0..1: how close the user is to tapping the pet into a rage (drives the warning tail-lash).
+   * One friendly tap is fine; from the second quick tap on, the tail starts saying "enough".
+   */
+  private irritation(now: number): number {
+    let recent = 0;
+    for (const t of this.recentTaps) {
+      if (now - t < 2300) recent++;
+    }
+    return clamp((recent - 1) / Math.max(1, this.species.personality.annoyanceThreshold - 2), 0, 1);
+  }
+
+  /** The affectionate slow blink ("cat kiss"). */
+  startSlowBlink(now: number): void {
+    this.slowBlinkStartAt = now;
   }
 
   private maybeTriggerCursorPounce(clientX: number, clientY: number, now: number): void {
@@ -427,6 +567,7 @@ export class PetBrain implements PropAIHost {
       return;
     }
     this.setCooldown('pounce-cursor', 9500, now);
+    this.drives.excite(0.45);
     this.pendingCursorPounce = true;
     this.particles.emitEmote(this.physics.x, this.physics.y - 54, '盯…', '#c4633e');
     this.playSound('boing', 0.65);
@@ -491,6 +632,7 @@ export class PetBrain implements PropAIHost {
       if (this.enter('purr', 1900, now, { locked: false, priority: 2 })) {
         this.physics.squash.target = 0.9;
         this.physics.squash.impulse(-0.9);
+        this.drives.relieve('social', 0.35);
         this.adjustAffection(0.11);
         this.mood.annoyed = Math.max(0, this.mood.annoyed - 0.4);
         this.playSound('purr');
@@ -507,6 +649,7 @@ export class PetBrain implements PropAIHost {
   onTap(now: number, layout?: WorldLayout): void {
     this.lastUserInteractionAt = now;
     if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
+    this.drives.excite(0.14);
     if (this.slot.activity === 'box-hide' && this.propAI.shelterPropUid !== null) {
       this.propAI.popOutOfShelter(this, this.propAI.shelterPropUid, now);
       return;
@@ -533,6 +676,7 @@ export class PetBrain implements PropAIHost {
         this.physics.squash.impulse(-2.2);
         this.physics.hop.impulse(-140);
         this.playSound('angry');
+        this.playSound('hiss', 0.8);
         this.emitSpeciesEmote('angry', '#b4492f');
       }
       return;
@@ -585,6 +729,7 @@ export class PetBrain implements PropAIHost {
     this.physics.squash.impulse(4.4);
     this.physics.hop.impulse(-235);
     this.playSound('boing');
+    this.drives.relieve('social', 0.08);
     this.adjustAffection(0.04);
     const highAffection = this.mood.affection > 0.7;
     this.particles.emitEmote(
@@ -609,6 +754,10 @@ export class PetBrain implements PropAIHost {
     this.pendingJump = null;
     this.pendingSaveFaceGroom = false;
     this.pendingBehavior = null;
+    this.queuedBehavior = null;
+    this.gazeHold = null;
+    this.drives.excite(0.5);
+    this.drives.raise('grooming', 0.1);
     this.propSuppressUntil = 0;
     this.suppressedPropUids.clear();
     this.physics.mode = 'held';
@@ -659,6 +808,7 @@ export class PetBrain implements PropAIHost {
     const intensity = clamp(event.impactSpeed / 520, 0.4, 1.9);
     this.particles.emitDust(this.physics.x, event.surface.y, intensity);
     this.playSound('land', intensity);
+    this.drives.excite(intensity * 0.12);
 
     if (!event.final) return;
 
@@ -675,6 +825,7 @@ export class PetBrain implements PropAIHost {
           this.physics.facing
         );
         this.particles.emitEmote(this.physics.x, this.physics.y - 54, '抓到了!', '#e07569');
+        this.drives.relieve('boredom', 0.3);
         this.adjustAffection(0.03);
         this.playSound('swat', 0.85);
         this.enter('boing', 560, now, { priority: 2, force: true });
@@ -701,6 +852,7 @@ export class PetBrain implements PropAIHost {
         this.particles.emitDust(this.physics.x, event.surface.y, 1.8);
         this.physics.squash.value = 0.58;
         this.enter('dizzy', 1050, now, { locked: false, priority: 3, force: true });
+        this.drives.raise('grooming', 0.25);
         this.emitSpeciesEmote('crashLand', '#b4492f');
         if (this.species.temperament.pride > 0.45) {
           this.pendingSaveFaceGroom = true;
@@ -727,6 +879,8 @@ export class PetBrain implements PropAIHost {
   /** Multi-pet social encounter reaction triggered by PetHub. */
   onPeerEncounter(other: PeerSnapshot, kind: PeerSocialKind, now: number): void {
     if (this.isBusyForSocial) return;
+    this.drives.excite(0.2);
+    this.drives.relieve('social', 0.2);
     this.lastPeerX = other.x;
     this.physics.facing = other.x >= this.physics.x ? 1 : -1;
     if (kind === 'swat') {
@@ -757,12 +911,14 @@ export class PetBrain implements PropAIHost {
 
   onReturnFromBackground(awayMs: number, now: number): void {
     this.recoverEnergy(awayMs);
+    this.drives.evolveOffline(awayMs);
     if (awayMs < 35000 || this.physics.mode !== 'ground') return;
     if (this.slot.activity === 'sleep' || this.slot.activity === 'curl-ball') return;
     this.physics.squash.impulse(1.6);
     if (this.species.temperament.aloofness < 0.4 || this.mood.affection >= 0.75) {
       this.physics.hop.impulse(-190);
     }
+    this.playSound('trill', 0.8);
     this.emitSpeciesEmote('welcomeBack', '#588976');
   }
 
@@ -785,6 +941,7 @@ export class PetBrain implements PropAIHost {
       return;
     }
 
+    this.drives.excite(signal === 'curious' ? 0.15 : 0.3);
     if (signal === 'celebrate') {
       if (this.enter('celebrate', 1200, now, { locked: true, priority: 3, force: true })) {
         this.physics.squash.value = 0.76;
@@ -828,6 +985,7 @@ export class PetBrain implements PropAIHost {
     this.pendingSaveFaceGroom = false;
     this.propAI.cancel();
     const ctx = this.buildContext(0.016, now, layout);
+    this.memory.lastAt.set(spec.id, now);
     spec.enter(ctx);
     this.slot.behaviorSpec = spec;
     if (behaviorId !== 'wander' && Number.isFinite(this.slot.until)) {
@@ -873,7 +1031,90 @@ export class PetBrain implements PropAIHost {
 
   step(dt: number, now: number, layout: WorldLayout): void {
     this.lastLayout = layout;
+    this.hourNow = this.circadian ? this.getHour() : null;
+    this.circadianNow = circadianActivity(this.hourNow);
+    this.drives.step(dt, {
+      activity: this.slot.activity,
+      temperament: this.species.temperament,
+      circadian: this.circadianNow,
+      foodAvailable: this.props.offersTreats,
+    });
+    // A hungry pet makes the next timed drop far more likely to be something edible
+    this.props.treatBias = clamp((this.mood.hunger - 0.55) / 0.4, 0, 0.85);
+    this.stepSenses(dt);
+    this.think(dt, now, layout);
+    this.updateEyes(dt, now);
+  }
 
+  /** Fast-fading perception state: cursor interest & habituation, breathlessness. */
+  private stepSenses(dt: number): void {
+    this.cursorInterest *= Math.pow(0.5, dt / 1.5);
+    const watching = this.cursorWatching && this.attention === 'cursor';
+    this.cursorHabituation = clamp(this.cursorHabituation + (watching ? dt * 0.14 : -dt * 0.035), 0, 0.9);
+
+    const act = this.slot.activity;
+    const sprinting = act === 'zoomies' || (act === 'chase-prop' && this.physics.groundSpeed > 50);
+    this.exertion = clamp(this.exertion + (sprinting ? dt * 0.34 : -dt * 0.075), 0, 1);
+    this.pantPhase += dt * Math.PI * 2 * (1.8 + this.exertion * 2.6);
+  }
+
+  /** Eases gaze, pupils and eyelids toward what the current state calls for. */
+  private updateEyes(dt: number, now: number): void {
+    const act = this.slot.activity;
+    const focused = this.attention === 'cursor' || this.attention === 'prop';
+    const gazeEase = 1 - Math.exp(-dt * 15);
+    this.eyes.lookX += (this.lookTargetX - this.eyes.lookX) * gazeEase;
+    this.eyes.lookY += (this.lookTargetY - this.eyes.lookY) * gazeEase;
+
+    const dilation = resolvePupilDilation({
+      activity: act,
+      mode: this.physics.mode,
+      mood: this.mood,
+      hour: this.hourNow,
+      focused,
+    });
+    this.eyes.dilation += (dilation - this.eyes.dilation) * (1 - Math.exp(-dt * 7));
+
+    // Resting lid height: content half-lidded loaf, heavy eyes when tired, wide open when something is up
+    let restingLid = 0;
+    if (!focused && this.physics.mode === 'ground') {
+      if (act === 'rest' && now - this.slot.startedAt > 4000) restingLid = 0.24;
+      if (this.mood.energy < 0.42 && AT_EASE.has(act)) restingLid = 0.38;
+    }
+    this.lidBase += (restingLid - this.lidBase) * (1 - Math.exp(-dt * 5));
+
+    let lid = this.lidBase;
+    const blinkT = now - this.blinkStartAt;
+    if (blinkT >= 0 && blinkT < 170) {
+      lid = Math.max(lid, blinkT < 60 ? blinkT / 60 : blinkT < 95 ? 1 : 1 - (blinkT - 95) / 75);
+    }
+    const slowT = now - this.slowBlinkStartAt;
+    if (slowT >= 0 && slowT < 1500) {
+      lid = Math.max(lid, slowT < 400 ? slowT / 400 : slowT < 880 ? 1 : 1 - (slowT - 880) / 620);
+    }
+    this.eyes.lid = clamp(lid, 0, 1);
+  }
+
+  /** Returns the affectionate slow blink to a cursor resting close to its face. */
+  private maybeSlowBlink(now: number): void {
+    if (this.pointerX == null || this.pointerY == null) return;
+    if (!AT_EASE.has(this.slot.activity)) return;
+    if (this.mood.annoyed > 0.2 || this.isOnCooldown('slowBlink', now)) return;
+    const stillMs = now - this.lastPointerMoveAt;
+    if (stillMs < 900 || stillMs > 6000) return;
+    const head = this.headPoint();
+    if (Math.hypot(this.pointerX - head.x, this.pointerY - head.y) > 130) return;
+    if (this.mood.affection < 0.12 + this.species.temperament.aloofness * 0.25) return;
+
+    this.setCooldown('slowBlink', randomRange(22000, 38000), now);
+    this.startSlowBlink(now);
+    this.gazeHold = { x: this.pointerX, y: this.pointerY, until: now + 1700 };
+    this.emitSpeciesEmote('slowBlink', '#e07569');
+    this.adjustAffection(0.02);
+    this.drives.relieve('social', 0.12);
+  }
+
+  private think(dt: number, now: number, layout: WorldLayout): void {
     // Fluid dangle physics while held: gently elongate over time and relax pendulum when cursor pauses
     if (this.physics.mode === 'held') {
       const heldFor = Math.max(0, now - this.heldStartedAt);
@@ -925,6 +1166,17 @@ export class PetBrain implements PropAIHost {
       }
     } else if (this.slot.activity === 'curl-ball') {
       this.mood.energy = clamp(this.mood.energy + dt * 0.035, 0, 1);
+    }
+    if (this.slot.activity === 'sleep' || this.slot.activity === 'curl-ball') {
+      // Dreaming: a paw / tail-tip twitch every so often
+      if (now >= this.nextDreamAt) {
+        this.nextDreamAt = now + randomRange(7000, 16000);
+        if (now - this.slot.startedAt > 5000) {
+          this.dreamUntil = now + 900;
+          this.physics.squash.impulse(randomRange(-0.3, 0.3));
+          if (Math.random() < 0.4) this.emitSpeciesEmote('dream', '#7b8c82');
+        }
+      }
     } else if (
       this.slot.activity === 'chase-prop' ||
       this.slot.activity === 'zoomies' ||
@@ -936,7 +1188,9 @@ export class PetBrain implements PropAIHost {
     this.updateGaze(now);
     if (now >= this.nextBlinkAt) {
       this.blinkUntil = now + 135;
-      this.nextBlinkAt = now + randomRange(2600, 5600);
+      this.blinkStartAt = now;
+      // Now and then a quick double blink
+      this.nextBlinkAt = now + (Math.random() < 0.16 ? 300 : randomRange(2600, 5600));
     }
 
     if (this.physics.mode !== 'ground') return;
@@ -949,12 +1203,24 @@ export class PetBrain implements PropAIHost {
       this.pendingSaveFaceGroom = false;
       this.emitSpeciesEmote('saveFace', '#6b7a72');
       this.enter('sit', 2400, now, { priority: 1, force: true });
+      // Displacement grooming: "I meant to do that" (only for species that groom)
+      this.queuedBehavior = { id: 'groom', notBefore: now + 1100, expiresAt: now + 4000 };
       return;
     }
 
     // 3. Species custom activity hooks (e.g., dog fetch-prop / happy-spin)
     const elapsed = now - this.slot.startedAt;
     const duration = this.slot.until - this.slot.startedAt;
+    const activeSpec = this.slot.behaviorSpec;
+    if (activeSpec?.relieves && activeSpec.activity === this.slot.activity) {
+      // Doing the thing is what satisfies the need (spread over the behavior, front-loaded for long ones)
+      const spreadSec = clamp(duration / 1000, 1.5, 12);
+      for (const drive of DRIVE_NAMES) {
+        const relief = activeSpec.relieves[drive];
+        if (relief) this.drives.relieve(drive, (relief * dt) / spreadSec);
+      }
+    }
+    this.maybeSlowBlink(now);
     if (this.species.behaviors?.hooks?.onActivityStep) {
       const ctx = this.buildContext(dt, now, layout);
       if (this.species.behaviors.hooks.onActivityStep(ctx, this.slot.activity, elapsed, duration)) {
@@ -995,47 +1261,55 @@ export class PetBrain implements PropAIHost {
         this.nextDecisionAt = now + 2000;
         return;
       }
+      const wokeUp = this.slot.activity === 'sleep' || this.slot.activity === 'curl-ball';
       this.enter('rest', Infinity, now, { force: true });
-      this.nextDecisionAt = now + this.nextIdleDelay();
-    }
-
-    // 8. Pick next autonomous behavior from composable BehaviorSpecs
-    if (
-      now >= this.nextDecisionAt &&
-      (this.slot.activity === 'rest' ||
-        this.slot.activity === 'idle-stand' ||
-        this.slot.activity === 'sit')
-    ) {
-      this.pickNextAutonomousBehavior(dt, now, layout);
-    }
-  }
-
-  private pickNextAutonomousBehavior(dt: number, now: number, layout: WorldLayout): void {
-    const ctx = this.buildContext(dt, now, layout);
-    if (this.mood.energy < 0.42 && this.triggerBehavior('nod-off', layout, now)) return;
-    const candidates = resolveSpeciesBehaviors(this.species)
-      .map(spec => ({ spec, weight: Math.max(0, spec.weight(ctx)) }))
-      .filter(entry => entry.weight > 0);
-
-    if (candidates.length === 0) {
-      this.nextDecisionAt = now + this.nextIdleDelay();
-      return;
-    }
-
-    const total = candidates.reduce((sum, item) => sum + item.weight, 0);
-    let roll = Math.random() * total;
-    let chosen = candidates[0].spec;
-    for (const item of candidates) {
-      roll -= item.weight;
-      if (roll <= 0) {
-        chosen = item.spec;
-        break;
+      this.nextDecisionAt = now + this.nextIdleDelay(now);
+      if (wokeUp && Math.random() < 0.85) {
+        // Near-fixed action pattern: nobody gets up from a nap without a stretch or a yawn
+        this.queuedBehavior = {
+          id: Math.random() < 0.65 ? 'stretch' : 'yawn',
+          notBefore: now + 700,
+          expiresAt: now + 6000,
+        };
       }
     }
 
-    chosen.enter(ctx);
-    this.slot.behaviorSpec = chosen;
-    this.nextDecisionAt = now + this.nextIdleDelay();
+    // 8. Pick next autonomous behavior from composable BehaviorSpecs
+    if (AT_EASE.has(this.slot.activity)) {
+      const queued = this.queuedBehavior;
+      if (queued && now >= queued.notBefore) {
+        this.queuedBehavior = null;
+        if (now < queued.expiresAt && this.triggerBehavior(queued.id, layout, now)) return;
+      }
+      if (now >= this.nextDecisionAt) {
+        this.pickNextAutonomousBehavior(dt, now, layout);
+      }
+    }
+  }
+
+  /**
+   * Needs-driven utility selection: every candidate's base weight is scaled by how much the pet
+   * needs it, how stale it feels, and what naturally follows the last thing it did.
+   */
+  private pickNextAutonomousBehavior(dt: number, now: number, layout: WorldLayout): void {
+    const ctx = this.buildContext(dt, now, layout);
+    if (this.mood.energy < 0.42 && this.triggerBehavior('nod-off', layout, now)) {
+      this.thought = { chosenId: 'nod-off', chosenLabel: '打瞌睡', candidates: [], urge: 'sleep' };
+      return;
+    }
+    const scored = scoreBehaviors(resolveSpeciesBehaviors(this.species), ctx, this.memory);
+    const chosen = pickScored(scored);
+
+    if (!chosen) {
+      this.nextDecisionAt = now + this.nextIdleDelay(now);
+      return;
+    }
+
+    this.thought = describeDecision(chosen, scored, this.drives.mostUrgent()?.name ?? null);
+    this.memory.lastAt.set(chosen.spec.id, now);
+    chosen.spec.enter(ctx);
+    this.slot.behaviorSpec = chosen.spec;
+    this.nextDecisionAt = now + this.nextIdleDelay(now);
   }
 
   scheduleJump(targetSurface: PlatformSurface, targetX: number, now: number, pounce: boolean): void {
@@ -1046,12 +1320,41 @@ export class PetBrain implements PropAIHost {
     this.pendingJump = { surface: targetSurface, x: targetX, triggerAt: now + windupMs, pounce };
   }
 
+  /** Looks at a stage-space point: sets both the legacy discrete gaze and the smooth 2D eye target. */
+  private lookToward(x: number, y: number | null, deadZone: number, attention: AttentionTarget): void {
+    const dx = x - this.physics.x;
+    const worldDir = Math.abs(dx) < deadZone ? 0 : Math.sign(dx);
+    this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+    const head = this.headPoint();
+    const spriteDx = (x - head.x) * (this.physics.facing < 0 ? 1 : -1);
+    this.lookTargetX = clamp(spriteDx / 80, -1, 1);
+    this.lookTargetY = y == null ? 0 : clamp((y - head.y) / 80, -1, 1);
+    this.attention = attention;
+  }
+
+  private lookAhead(): void {
+    this.lookOffset = 0;
+    this.lookTargetX = 0;
+    this.lookTargetY = 0;
+    this.attention = 'none';
+  }
+
   private updateGaze(now: number): void {
+    const wasWatchingCursor = this.cursorWatching;
+    this.cursorWatching = false;
+
+    // 0. A behavior asked to hold the gaze on something
+    if (this.gazeHold) {
+      if (now < this.gazeHold.until) {
+        this.lookToward(this.gazeHold.x, this.gazeHold.y, 12, 'point');
+        return;
+      }
+      this.gazeHold = null;
+    }
+
     const activeProp = this.props.props.find(p => p.uid === this.propAI.activePropUid);
     if (activeProp) {
-      const dx = activeProp.x - this.physics.x;
-      const worldDir = Math.abs(dx) < 16 ? 0 : Math.sign(dx);
-      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      this.lookToward(activeProp.x, activeProp.y - activeProp.height * 0.5, 16, 'prop');
       return;
     }
 
@@ -1059,9 +1362,7 @@ export class PetBrain implements PropAIHost {
 
     // 1. 双宠打招呼时看向同伴
     if (act === 'peer-greet' && this.lastPeerX != null) {
-      const dx = this.lastPeerX - this.physics.x;
-      const worldDir = Math.abs(dx) < 16 ? 0 : Math.sign(dx);
-      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      this.lookToward(this.lastPeerX, null, 16, 'peer');
       return;
     }
 
@@ -1074,26 +1375,28 @@ export class PetBrain implements PropAIHost {
       } else {
         this.lookOffset = 0;
       }
+      this.lookTargetX = this.lookOffset;
+      this.lookTargetY = 0;
+      this.attention = 'none';
       return;
     }
 
-    // 3. 只有宠物自己触发与鼠标相关的动作，或正在看用户打字时才转视线
+    // 3. 宠物自己触发与鼠标相关的动作，或正在看用户打字时转视线
     if (now < this.typingGazeUntil && this.typingTargetX != null) {
-      const dx = this.typingTargetX - this.physics.x;
-      const worldDir = Math.abs(dx) < 18 ? 0 : Math.sign(dx);
-      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      this.lookToward(this.typingTargetX, null, 18, 'typing');
       return;
     }
 
     if (
       (act === 'poke-cursor' ||
         act === 'seek-attention' ||
+        act === 'head-bunt' ||
+        act === 'hungry-meow' ||
+        act === 'chatter' ||
         (this.pendingCursorPounce && (act === 'crouch-prop' || act === 'pounce-prop'))) &&
       this.pointerX != null
     ) {
-      const dx = this.pointerX - this.physics.x;
-      const worldDir = Math.abs(dx) < 18 ? 0 : Math.sign(dx);
-      this.lookOffset = this.physics.facing < 0 ? worldDir : -worldDir;
+      this.lookToward(this.pointerX, this.pointerY, 18, 'cursor');
       return;
     }
 
@@ -1124,20 +1427,95 @@ export class PetBrain implements PropAIHost {
       act === 'belly-trap' ||
       act === 'tail-chase'
     ) {
-      this.lookOffset = 0;
+      this.lookAhead();
       return;
     }
 
-    // 5. 其余空闲时间偶尔自然左右张望，大部分时间目视前方
+    // 5. 空闲时：附近持续晃动的光标会吸引注意（看久了会腻，停下后移开视线）
+    const interest = this.cursorInterest * (1 - this.cursorHabituation);
+    if (
+      this.pointerX != null &&
+      this.pointerY != null &&
+      interest > (wasWatchingCursor ? 0.2 : 0.5)
+    ) {
+      this.cursorWatching = true;
+      this.lookToward(this.pointerX, this.pointerY, 18, 'cursor');
+      return;
+    }
+
+    // 6. 其余时间偶尔自然张望（含偶尔盯着空气发呆），大部分时间目视前方
     if (now >= this.nextIdleGlanceAt) {
       const roll = Math.random();
-      this.idleGlanceDir = roll < 0.72 ? 0 : roll < 0.86 ? -1 : 1;
-      this.nextIdleGlanceAt = now + randomRange(2800, 5600);
+      if (roll < 0.66) {
+        this.idleGlanceDir = 0;
+        this.idleGlanceY = 0;
+        this.nextIdleGlanceAt = now + randomRange(2800, 5600);
+      } else if (roll < 0.94) {
+        this.idleGlanceDir = roll < 0.8 ? -1 : 1;
+        this.idleGlanceY = randomRange(-0.5, 0.35);
+        this.nextIdleGlanceAt = now + randomRange(2000, 4600);
+      } else {
+        // Staring intently at... nothing a human can see
+        this.idleGlanceDir = -1;
+        this.idleGlanceY = -1;
+        this.nextIdleGlanceAt = now + randomRange(3200, 5200);
+      }
     }
     this.lookOffset = this.idleGlanceDir;
+    this.lookTargetX = this.idleGlanceDir;
+    this.lookTargetY = this.idleGlanceY;
+    this.attention = 'none';
   }
 
-  resolveVisual(now: number): { pose: PetPose; breath: number; shakeX: number } {
+  /** Final per-frame look: pose (with distance-driven gait), breathing, shake, tail body language. */
+  resolveVisual(now: number): PetVisual {
+    const base = this.resolvePose(now);
+    const act = this.slot.activity;
+    const grounded = this.physics.mode === 'ground';
+    let pose = base.pose;
+    let breath = base.breath;
+
+    // Paws land where the body actually is: the walk cycle follows distance travelled, not the clock
+    if (grounded && WALK_POSES.has(pose)) {
+      pose =
+        this.physics.groundSpeed > 2
+          ? WALK_CYCLE[Math.floor(this.physics.stridePhase * WALK_CYCLE.length) % WALK_CYCLE.length]
+          : 'stand';
+    }
+
+    // Catching its breath after a sprint
+    if (grounded && this.exertion > 0.05 && AT_EASE.has(act)) {
+      breath += Math.sin(this.pantPhase) * 0.024 * this.exertion;
+    }
+
+    const tail: TailIntent = {
+      ...resolveTailIntent({
+        activity: act,
+        mode: this.physics.mode,
+        mood: this.mood,
+        irritation: this.irritation(now),
+        groundSpeed: this.physics.groundSpeed,
+        elapsedMs: now - this.slot.startedAt,
+        dreaming: now < this.dreamUntil,
+        focused: this.attention === 'cursor' || this.attention === 'prop',
+      }),
+      ...base.tail,
+    };
+    return { pose, breath, shakeX: base.shakeX, tail, lid: base.lid ?? 0 };
+  }
+
+  /** True when this species draws live eyes on `pose` (so blinks are eyelids, not a pose swap). */
+  private hasLiveEyes(pose: PetPose): boolean {
+    return !!this.species.eyeAnchors?.[pose]?.length;
+  }
+
+  private resolvePose(now: number): {
+    pose: PetPose;
+    breath: number;
+    shakeX: number;
+    tail?: Partial<TailIntent>;
+    lid?: number;
+  } {
     const act = this.slot.activity;
     const breath = Math.sin(now / 680) * 0.018;
 
@@ -1180,7 +1558,13 @@ export class PetBrain implements PropAIHost {
         this.slot.until - this.slot.startedAt
       );
       if (custom) {
-        return { pose: custom.pose, breath: custom.breath ?? 0, shakeX: custom.shakeX ?? 0 };
+        return {
+          pose: custom.pose,
+          breath: custom.breath ?? 0,
+          shakeX: custom.shakeX ?? 0,
+          tail: custom.tail,
+          lid: custom.lid,
+        };
       }
     }
 
@@ -1261,7 +1645,8 @@ export class PetBrain implements PropAIHost {
       }
       case 'sit':
       case 'seek-attention': {
-        if (now < this.blinkUntil) return { pose: 'blink', breath, shakeX: 0 };
+        // Blinks are procedural eyelids; only eye-less custom sprites still swap to the blink frame
+        if (now < this.blinkUntil && !this.hasLiveEyes('sit')) return { pose: 'blink', breath, shakeX: 0 };
         // Smooth 4-stage idle tail wave (low -> curl -> up -> mid -> up -> curl -> low)
         const sitCycleMs = 4200 / this.speed;
         const sitT = (now % sitCycleMs) / sitCycleMs;
@@ -1274,10 +1659,14 @@ export class PetBrain implements PropAIHost {
         return { pose: sitPose, breath, shakeX: 0 };
       }
       case 'idle-stand':
-        return { pose: now < this.blinkUntil ? 'blink' : 'stand', breath, shakeX: 0 };
+        return {
+          pose: now < this.blinkUntil && !this.hasLiveEyes('stand') ? 'blink' : 'stand',
+          breath,
+          shakeX: 0,
+        };
       case 'rest':
       default: {
-        if (now < this.blinkUntil) return { pose: 'dozy', breath, shakeX: 0 };
+        if (now < this.blinkUntil && !this.hasLiveEyes('loaf')) return { pose: 'dozy', breath, shakeX: 0 };
         // Smooth 4-stage idle loaf tail wave (up -> mid -> sway -> mid -> up -> curl -> up)
         const loafCycleMs = 4600 / this.speed;
         const loafT = (now % loafCycleMs) / loafCycleMs;

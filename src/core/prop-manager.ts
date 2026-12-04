@@ -48,6 +48,8 @@ let nextPropUid = 1;
  */
 export class PropManager {
   props: ActiveProp[] = [];
+  /** 0..1 chance that the next timed drop is a treat (set by a hungry pet: begging works!). */
+  treatBias = 0;
   private nextDropAt = 0;
   private config: Required<PropDropConfig> = {
     enabled: true,
@@ -79,9 +81,24 @@ export class PropManager {
     this.nextDropAt = now + delay;
   }
 
+  /** Treat ids in the timed-drop pool (empty when drops are off or the pool has nothing edible). */
+  private poolTreats(): string[] {
+    if (!this.config.enabled) return [];
+    return this.config.pool.filter(id => getPropDefinition(id)?.kind === 'treat');
+  }
+
+  /** True when food can turn up without the host app doing anything. */
+  get offersTreats(): boolean {
+    return this.poolTreats().length > 0;
+  }
+
   /** Spawns a prop above the viewport so it falls onto the same platforms the pet uses. */
   spawn(layout: WorldLayout, propId?: string, explicitX?: number): ActiveProp | null {
-    const chosenId = propId ?? pickRandom(this.config.pool);
+    let chosenId = propId ?? pickRandom(this.config.pool);
+    if (propId == null && this.treatBias > 0 && Math.random() < this.treatBias) {
+      const treats = this.poolTreats();
+      if (treats.length > 0) chosenId = pickRandom(treats);
+    }
     const def = getPropDefinition(chosenId);
     if (!def) return null;
 

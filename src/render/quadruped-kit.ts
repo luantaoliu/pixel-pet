@@ -1,5 +1,13 @@
-import type { EyeAnchor, PetPalette, PetPose, PixelGrid } from '../types';
-import { composeGrid, type PixelLayer } from './pixel-composer';
+import type {
+  EyeAnchor,
+  PetPalette,
+  PetPose,
+  PetSpriteRig,
+  PixelGrid,
+  TailAnchor,
+  TailShape,
+} from '../types';
+import { composeGrid as composeLayers, type PixelLayer } from './pixel-composer';
 
 /**
  * Reusable chibi quadruped sprite kit (32x18 logical grid, facing left).
@@ -68,6 +76,8 @@ export interface QuadrupedKitOutput {
   footBaseline: number;
   frames: Record<PetPose, PixelGrid>;
   eyeAnchors: Partial<Record<PetPose, readonly EyeAnchor[]>>;
+  /** Tail-less frames + tail anchors + color ramp for the procedural spring-chain tail. */
+  rig: PetSpriteRig;
 }
 
 const W = 32;
@@ -232,6 +242,24 @@ const HEAD_BRISTLE_2: PixelGrid = [
 
 const FAR_RECOLOR: Readonly<Record<string, string>> = { l: 'f', c: 'r' };
 
+/** Root (attachment point) of a hand-drawn tail grid placed at (x, y), in logical pixel-edge coordinates. */
+function tailRootFor(shape: TailShape, x: number, y: number): TailAnchor {
+  if (shape === 'low') return { x: x + 0.5, y: y + 2.5, shape };
+  if (shape === 'droop') return { x: x + 1.5, y: y + 0.5, shape };
+  // Upright 8x10 tails grow from their bottom-left corner; never start below the ground line
+  return { x: x + 1.5, y: Math.min(y + 8.5, H - 1.5), shape };
+}
+
+/** Reads the base-to-tip fill tokens off a hand-drawn upright tail so the procedural tail keeps its rings & tip. */
+function sampleTailRamp(tail: PixelGrid): string[] {
+  const ramp: string[] = [];
+  for (let row = tail.length - 1; row >= 0; row--) {
+    const fill = tail[row].replace(/[.o ]/g, '');
+    if (fill) ramp.push(fill[fill.length - 1]);
+  }
+  return ramp.length ? ramp : ['l'];
+}
+
 function shiftAnchors(
   anchors: readonly EyeAnchor[],
   ox: number,
@@ -259,6 +287,34 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     const recolor = far ? farLegRecolor : nearLegRecolor;
     return recolor ? { grid, x, y, recolor } : { grid, x, y };
   };
+  // Every pose is composed from layers; remember which layer was the tail so each frame also
+  // yields a tail-less twin + anchor for the procedural tail (later entries win on aliased grids).
+  const tailShapeOf = new Map<PixelGrid, TailShape>([
+    [TAIL_DROOP, 'droop'],
+    [tails.puff, 'puff'],
+    [tails.low, 'low'],
+    [tails.curl, 'curl'],
+    [tails.mid, 'mid'],
+    [tails.sway, 'sway'],
+    [tails.up, 'up'],
+  ]);
+  const rigByFrame = new Map<PixelGrid, { body: PixelGrid; anchor: TailAnchor }>();
+  const composeGrid = (
+    width: number,
+    height: number,
+    layers: ReadonlyArray<PixelLayer | null | undefined>
+  ): PixelGrid => {
+    const full = composeLayers(width, height, layers);
+    const tailLayer = layers.find(layer => !!layer && tailShapeOf.has(layer.grid));
+    if (tailLayer) {
+      rigByFrame.set(full, {
+        body: composeLayers(width, height, layers.filter(layer => layer !== tailLayer)),
+        anchor: tailRootFor(tailShapeOf.get(tailLayer.grid)!, tailLayer.x, tailLayer.y),
+      });
+    }
+    return full;
+  };
+
   const bodies: Required<QuadrupedBodyOverrides> = {
     stand: input.bodies?.stand ?? DEFAULT_BODIES.stand,
     loaf: input.bodies?.loaf ?? DEFAULT_BODIES.loaf,
@@ -929,42 +985,69 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     boxPeek,
   };
 
-  const heldAnchors = head.eyeAnchors.map(a => ({ ...a, width: 2, height: 2, sparkleColor: undefined }));
-  const downAnchors = head.eyeAnchors.map(a => ({ ...a, y: a.y + 0.7 }));
+  // Closed-eye line token comes straight from the hand-drawn blink head (procedural eyelids reuse it)
+  const lidTokens = head.eyeAnchors.map(a => {
+    const row = Math.round(a.y + 0.5);
+    const col = Math.round(a.x);
+    const closed = head.blink[row]?.[col];
+    return closed && closed !== '.' && closed !== head.open[row]?.[col] ? closed : undefined;
+  });
+  const sharedLidToken = lidTokens.find(Boolean);
+  const baseAnchors: EyeAnchor[] = head.eyeAnchors.map((a, i) => ({
+    ...a,
+    lidToken: a.lidToken ?? lidTokens[i] ?? sharedLidToken,
+  }));
+  const heldAnchors = baseAnchors.map(a => ({ ...a, width: 2, height: 2, sparkleColor: undefined }));
+  const downAnchors = baseAnchors.map(a => ({ ...a, y: a.y + 0.7 }));
 
   const eyeAnchors: Partial<Record<PetPose, readonly EyeAnchor[]>> = {
-    loaf: shiftAnchors(head.eyeAnchors, 2, 7),
-    loafSway: shiftAnchors(head.eyeAnchors, 2, 7),
-    loafSway2: shiftAnchors(head.eyeAnchors, 2, 7),
-    loafSway3: shiftAnchors(head.eyeAnchors, 2, 7),
-    stand: shiftAnchors(head.eyeAnchors, 2, 4),
-    walk1: shiftAnchors(head.eyeAnchors, 2, 4),
-    walk2: shiftAnchors(head.eyeAnchors, 2, 3),
-    walk3: shiftAnchors(head.eyeAnchors, 2, 4),
-    walk4: shiftAnchors(head.eyeAnchors, 2, 4),
-    walk5: shiftAnchors(head.eyeAnchors, 2, 3),
-    walk6: shiftAnchors(head.eyeAnchors, 2, 4),
-    sit: shiftAnchors(head.eyeAnchors, 5, 2),
-    sitSway: shiftAnchors(head.eyeAnchors, 5, 2),
-    sitSway2: shiftAnchors(head.eyeAnchors, 5, 2),
-    sitSway3: shiftAnchors(head.eyeAnchors, 5, 2),
-    alert: shiftAnchors(head.eyeAnchors, 2, 3),
+    loaf: shiftAnchors(baseAnchors, 2, 7),
+    loafSway: shiftAnchors(baseAnchors, 2, 7),
+    loafSway2: shiftAnchors(baseAnchors, 2, 7),
+    loafSway3: shiftAnchors(baseAnchors, 2, 7),
+    stand: shiftAnchors(baseAnchors, 2, 4),
+    walk1: shiftAnchors(baseAnchors, 2, 4),
+    walk2: shiftAnchors(baseAnchors, 2, 3),
+    walk3: shiftAnchors(baseAnchors, 2, 4),
+    walk4: shiftAnchors(baseAnchors, 2, 4),
+    walk5: shiftAnchors(baseAnchors, 2, 3),
+    walk6: shiftAnchors(baseAnchors, 2, 4),
+    sit: shiftAnchors(baseAnchors, 5, 2),
+    sitSway: shiftAnchors(baseAnchors, 5, 2),
+    sitSway2: shiftAnchors(baseAnchors, 5, 2),
+    sitSway3: shiftAnchors(baseAnchors, 5, 2),
+    alert: shiftAnchors(baseAnchors, 2, 3),
     held1: shiftAnchors(heldAnchors, 2, 3),
-    jump: shiftAnchors(head.eyeAnchors, 2, 2),
-    crouch: shiftAnchors(head.eyeAnchors, 2, 7),
-    swat: shiftAnchors(head.eyeAnchors, 4, 3),
-    pounce: shiftAnchors(head.eyeAnchors, 2, 3),
+    jump: shiftAnchors(baseAnchors, 2, 2),
+    crouch: shiftAnchors(baseAnchors, 2, 7),
+    swat: shiftAnchors(baseAnchors, 4, 3),
+    pounce: shiftAnchors(baseAnchors, 2, 3),
     bipedal1: shiftAnchors(heldAnchors, 6, 0),
     bipedal2: shiftAnchors(heldAnchors, 6, 0),
     peek: shiftAnchors(downAnchors, 0, 7),
-    boxPeek: shiftAnchors(head.eyeAnchors, 9, 2),
+    boxPeek: shiftAnchors(baseAnchors, 9, 2),
   };
+
+  const bodyFrames: Partial<Record<PetPose, PixelGrid>> = {};
+  const tailAnchors: Partial<Record<PetPose, TailAnchor>> = {};
+  for (const pose of Object.keys(frames) as PetPose[]) {
+    const entry = rigByFrame.get(frames[pose]);
+    if (!entry) continue;
+    bodyFrames[pose] = entry.body;
+    tailAnchors[pose] = entry.anchor;
+  }
+  const ramp = sampleTailRamp(tails.up);
 
   return {
     grid: { width: W, height: H },
     footBaseline: H,
     frames,
     eyeAnchors,
+    rig: {
+      bodyFrames,
+      tailAnchors,
+      tail: { length: ramp.length + 2, ramp, outline: 'o' },
+    },
   };
 }
 

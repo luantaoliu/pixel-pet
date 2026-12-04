@@ -1,6 +1,7 @@
 import type {
   ActivityTransitionOptions,
   BehaviorContext,
+  DriveName,
   PetActivity,
   PetEmotes,
   PetMoodState,
@@ -22,6 +23,12 @@ export interface PropAIHost {
   readonly activity: PetActivity;
   readonly slotStartedAt: number;
   readonly slotUntil: number;
+  /** Homeostatic needs: eating relieves hunger, a good hunt relieves boredom, etc. */
+  readonly drives: {
+    relieve: (name: DriveName, amount: number) => void;
+    raise: (name: DriveName, amount: number) => void;
+    excite: (amount: number) => void;
+  };
   isOnCooldown: (key: string, now: number) => boolean;
   setCooldown: (key: string, durationMs: number, now: number) => void;
   enter: (activity: PetActivity, durationMs: number, now: number, opts?: ActivityTransitionOptions) => boolean;
@@ -135,13 +142,16 @@ export class PropAI {
       const dx = prop.x - this.physics.x;
       const dy = prop.y - (this.physics.y - 36);
       const proximity = 1 / (1 + Math.hypot(dx, dy) / 650);
+      // A hungry pet wants the treat more; a bored one can't resist a toy (a played-out one can)
       let score = treat
-        ? 0.95
+        ? 0.8 + 0.35 * host.mood.hunger
         : shelter
           ? 0.92
           : edgePush
             ? 0.86
-            : host.mood.energy * (0.65 + 0.35 * host.species.temperament.playfulness);
+            : host.mood.energy *
+              (0.65 + 0.35 * host.species.temperament.playfulness) *
+              (0.82 + 0.5 * host.mood.boredom);
       if (prop.phase === 'dragged') {
         const age = now - (prop.dragMotion?.at ?? prop.createdAt);
         score *= 1.6 * clamp(1 - age / 3200, 0, 1);
@@ -261,6 +271,7 @@ export class PropAI {
       if (!host.isOnCooldown('noticeProp', now)) {
         host.setCooldown('noticeProp', 1500, now);
         this.physics.squash.impulse(1.8);
+        host.drives.excite(0.35);
         this.particles.emitEmote(
           this.physics.x,
           this.physics.y - 66,
@@ -362,6 +373,7 @@ export class PropAI {
         this.props.swatOffScreen(prop, swatDir, layout.viewportWidth);
         this.particles.emitSlash(prop.x, prop.y - 18, swatDir);
         host.emitSpeciesEmote('swat', prop.def.accentColor);
+        host.drives.relieve('boredom', 0.25);
         host.adjustAffection(0.06);
       }
       if (now >= host.slotUntil) {
@@ -448,6 +460,8 @@ export class PropAI {
           this.activePropUid = null;
           host.adjustAffection(0.16);
           host.mood.energy = clamp(host.mood.energy + 0.15, 0, 1);
+          host.drives.relieve('hunger', 0.55);
+          host.drives.raise('grooming', 0.3);
           host.emitSpeciesEmote('eat', '#e07569');
           host.enter('purr', 1800, now, { priority: 2, force: true });
         } else if (prop.bitesLeft === 2) {

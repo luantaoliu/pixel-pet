@@ -115,6 +115,9 @@ export type PetActivity =
   | 'ledge-peek'
   | 'poke-cursor'
   | 'tail-chase'
+  | 'head-bunt'
+  | 'hungry-meow'
+  | 'chatter'
   | 'peer-greet'
   | 'seek-attention'
   | 'chase-prop'
@@ -138,7 +141,11 @@ export type SoundEffectName =
   | 'purr'
   | 'startle'
   | 'celebrate'
-  | 'angry';
+  | 'angry'
+  | 'meow'
+  | 'trill'
+  | 'chirp'
+  | 'hiss';
 
 export interface EyeAnchor {
   x: number;
@@ -147,7 +154,72 @@ export interface EyeAnchor {
   height?: number;
   pupilColor: string;
   sparkleColor?: string;
+  /** Palette token of the closed-eye line (used by procedural eyelids for blinks & slow blinks). */
+  lidToken?: string;
+  /** Dark slit-pupil color drawn inside a bright iris (auto-derived when the eye color is light). */
+  slitColor?: string;
 }
+
+/** Hand-drawn tail silhouettes that double as target shapes for the procedural tail. */
+export type TailShape = 'up' | 'mid' | 'sway' | 'curl' | 'low' | 'puff' | 'droop';
+
+/** Where (and in which resting shape) the tail attaches to the body for a given pose, in logical grid pixels. */
+export interface TailAnchor {
+  x: number;
+  y: number;
+  shape: TailShape;
+}
+
+/**
+ * Optional procedural sprite rig: tail-less body frames + per-pose tail anchors.
+ * When a skin/species provides it, the tail is simulated as a spring chain instead of swapping baked frames.
+ */
+export interface PetSpriteRig {
+  bodyFrames: Partial<Record<PetPose, PixelGrid>>;
+  tailAnchors: Partial<Record<PetPose, TailAnchor>>;
+  tail: {
+    /** Centerline length in logical pixels. */
+    length: number;
+    /** Palette tokens from base to tip (rings / colored tip). */
+    ramp: readonly string[];
+    /** Outline palette token. */
+    outline: string;
+  };
+}
+
+/** Body-language request for the procedural tail (all amounts 0..1). */
+export interface TailIntent {
+  /** Force a resting shape; `null` follows the current pose's hand-authored tail. */
+  shape: TailShape | null;
+  /** Slow relaxed S-wave. */
+  sway: number;
+  swayHz: number;
+  /** Focused tip-only flicks (hunting / mild irritation). */
+  twitch: number;
+  /** Big whole-tail thrashing (annoyed). */
+  lash: number;
+  /** Tiny fast vibration (excited greeting). */
+  quiver: number;
+  /** Bottle-brush thickness (fear / anger). */
+  puff: number;
+  /** Lower stiffness (asleep / dangling). */
+  limp: number;
+}
+
+/** Continuous eye state rendered procedurally on top of open-eyed poses. */
+export interface EyeState {
+  /** -1 (behind) .. 1 (ahead) horizontal gaze in sprite space. */
+  lookX: number;
+  /** -1 (up) .. 1 (down). */
+  lookY: number;
+  /** 0 = thin daylight slit, 1 = fully dilated hunting pupils. */
+  dilation: number;
+  /** 0 = wide open, 1 = closed. */
+  lid: number;
+}
+
+/** Homeostatic needs that build up over time and motivate behavior. */
+export type DriveName = 'hunger' | 'boredom' | 'grooming' | 'social';
 
 /** Interchangeable visual coat/skin attached to a species without duplicating behavior code. */
 export interface PetSkinDefinition {
@@ -156,6 +228,8 @@ export interface PetSkinDefinition {
   palette: PetPalette;
   frames: Record<CorePetPose, PixelGrid> & Partial<Record<ExtendedPetPose, PixelGrid>>;
   eyeAnchors?: Partial<Record<PetPose, readonly EyeAnchor[]>>;
+  /** Optional procedural rig (tail-less frames + tail anchors) enabling the physically simulated tail. */
+  rig?: PetSpriteRig;
 }
 
 /** Human-readable character sheet so creators & users immediately understand the pet's soul. */
@@ -203,6 +277,12 @@ export interface PetEmotes {
   ledgePeek: readonly string[];
   pokeCursor: readonly string[];
   fetch: readonly string[];
+  hungry: readonly string[];
+  groom: readonly string[];
+  bunt: readonly string[];
+  slowBlink: readonly string[];
+  chatter: readonly string[];
+  dream: readonly string[];
 }
 
 export interface PetPersonality {
@@ -262,6 +342,8 @@ export interface BehaviorContext {
   readonly quietMs: number;
   /** Local clock hour (0..23) when circadian rhythm is enabled, or null when disabled. */
   readonly hour: number | null;
+  /** Crepuscular activity level for the current hour (~0.3 deep night .. ~1.2 dawn/dusk peaks). */
+  readonly circadian: number;
   readonly pointer: {
     readonly x: number | null;
     readonly y: number | null;
@@ -270,6 +352,16 @@ export interface BehaviorContext {
   readonly pos: { x: number; y: number; facing: -1 | 1; mode: 'ground' | 'air' | 'held' | 'arc' };
   setFacing: (dir: -1 | 1) => void;
   walkStep: (speedPxPerSec: number) => boolean;
+  /** Instant burst of ground speed that then coasts to a stop (lunges, recoils). */
+  lunge: (speedPxPerSec: number) => void;
+  /** Hold the gaze on a stage-space point for a while (`null` releases it). */
+  lookAt: (x: number | null, y?: number | null, holdMs?: number) => void;
+  /** Trigger an affectionate slow blink. */
+  slowBlink: () => void;
+  /** Spike short-term arousal (dilated pupils, twitchy tail, faster decisions). */
+  excite: (amount: number) => void;
+  /** Reduce a homeostatic need by `amount` (0..1). */
+  relieve: (drive: DriveName, amount: number) => void;
   setSquashTarget: (target: number) => void;
   impulseSquash: (dv: number) => void;
   impulseHop: (dv: number) => void;
@@ -304,7 +396,19 @@ export interface AutonomousBehaviorSpec {
     pose: PetPose;
     breath?: number;
     shakeX?: number;
+    /** Optional body-language override for the procedural tail. */
+    tail?: Partial<TailIntent>;
+    /** Optional eyelid closure override (0 open .. 1 closed). */
+    lid?: number;
   } | null;
+  /** Needs this behavior satisfies (relief 0..1 spread over its duration); urgent needs boost its odds. */
+  relieves?: Partial<Record<DriveName, number>>;
+  /** 'active' behaviors peak at dawn/dusk & when aroused; 'restful' ones when tired or off-peak. */
+  tempo?: 'active' | 'calm' | 'restful';
+  /** Ethogram: multipliers for behaviors that naturally follow this one (e.g. stretch -> wander). */
+  leadsTo?: Readonly<Record<string, number>>;
+  /** Habituation time constant (ms): how long a repeat feels stale (default 45s). */
+  refractoryMs?: number;
 }
 
 /** Per-species interaction hooks so every new pet can have genuinely unique gameplay. */
@@ -336,6 +440,8 @@ export interface PetSpeciesDefinition {
   /** Default frames (also used when no skin override is selected). */
   frames: Record<CorePetPose, PixelGrid> & Partial<Record<ExtendedPetPose, PixelGrid>>;
   eyeAnchors?: Partial<Record<PetPose, readonly EyeAnchor[]>>;
+  /** Optional procedural rig for the default frames (see `PetSpriteRig`). */
+  rig?: PetSpriteRig;
   /** Optional named skin presets sharing this species's full personality & behaviors. */
   defaultSkin?: string;
   skins?: Readonly<Record<string, PetSkinDefinition>>;
@@ -419,6 +525,26 @@ export interface PetMoodState {
   affection: number;
   annoyed: number;
   energy: number;
+  /** 0 = just fed .. 1 = starving (only treats bring it down). */
+  hunger: number;
+  /** 0 = just played .. 1 = desperate for stimulation. */
+  boredom: number;
+  /** 0 = freshly groomed .. 1 = must lick NOW. */
+  grooming: number;
+  /** 0 = had enough company .. 1 = wants attention. */
+  social: number;
+  /** Fast-moving excitement level (0 calm .. 1 wired). */
+  arousal: number;
+}
+
+/** A peek into the most recent autonomous decision (for debug HUDs). */
+export interface PetThought {
+  chosenId: string;
+  chosenLabel: string;
+  /** Top candidates with their final utility scores, best first. */
+  candidates: ReadonlyArray<{ id: string; label: string; score: number }>;
+  /** The most pressing need at decision time, if any stood out. */
+  urge: DriveName | 'sleep' | null;
 }
 
 export interface PetSnapshot {
@@ -437,6 +563,12 @@ export interface PetSnapshot {
   propScores?: Readonly<{ play: number; leave: number }>;
   activeProps: number;
   soundEnabled: boolean;
+  /** True while the pet is held still because reduced motion is in effect. */
+  reducedMotion?: boolean;
+  /** Last autonomous decision breakdown. */
+  thought?: PetThought | null;
+  /** What currently holds the pet's gaze. */
+  attention?: 'none' | 'cursor' | 'prop' | 'peer' | 'typing' | 'point';
 }
 
 /** 宠物控制实例（由 `createPet()` 返回） */
@@ -463,6 +595,8 @@ export interface PetController {
   setSound: (enabled: boolean, volume?: number) => void;
   /** 调整宠物整体动作与行为节奏倍率（0.25 ~ 3，默认 1） */
   setSpeed: (speed: number) => void;
+  /** 切换「减少动态效果」策略：`'auto'` 跟随系统设置，`'always'` 始终静止，`'never'` 始终播放 */
+  setReducedMotion: (mode: 'auto' | 'always' | 'never') => void;
   /** 触发即时反馈（如 `'celebrate'` 放彩纸庆祝、`'happy'`、`'curious'`、`'startle'`、`'typing'`） */
   react: (signal: PetReactionSignal, targetX?: number) => void;
   /** 动态新增一个踏板（支持 CSS 选择器如 `'.card'` 或具体 DOM 元素）；`label` 为可选显示名 */
@@ -515,6 +649,12 @@ export interface PetOptions {
   durations?: Partial<Record<PetActivity, number | [number, number]>>;
   /** 自主切换下一个行为的间隔区间（ms，默认 `[8500, 16000]`） */
   decisionInterval?: [number, number];
+  /** 「减少动态效果」策略：`'auto'`（默认）跟随系统 `prefers-reduced-motion`，`'always'` 始终静止，`'never'` 始终播放 */
+  reducedMotion?: 'auto' | 'always' | 'never';
+  /** 是否启用程序化尾巴（弹簧链物理 + 情绪肢体语言；默认 `true`，物种/毛色需提供 `rig`） */
+  proceduralTail?: boolean;
+  /** 内在需求（饥饿/无聊/理毛/社交）累积速度倍率（默认 `1`；`0` 关闭需求系统） */
+  metabolism?: number;
   /** 宠物覆盖层 `z-index` 层级（默认 `1000`） */
   zIndex?: number;
   /** 物种切换回调 */

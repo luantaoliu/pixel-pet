@@ -24,6 +24,11 @@ export interface ArcTravel {
 
 const GRAVITY = 1580; // px/s²
 
+/** Distance (px) covered by one full 6-frame walk cycle: short quick steps when strolling, long bounds when sprinting. */
+export function strideLength(speedPxPerSec: number): number {
+  return clamp(21 + speedPxPerSec * 0.16, 24, 52);
+}
+
 /**
  * 2D physics body + damped spring rig for the pet.
  * Handles surface grounding, platform disappearance detection, parabolic jumps,
@@ -39,6 +44,13 @@ export class PetPhysics {
 
   groundedSurfaceId: string | null = null;
   lastGroundedY = 0;
+
+  /** Current ground speed along `facing` (px/s). Eases in/out instead of snapping to the requested pace. */
+  groundSpeed = 0;
+  /** 0..1 phase of the walk cycle, advanced by distance actually travelled (no foot sliding). */
+  stridePhase = 0;
+  private walkRequested = false;
+  private lastWalkFacing: -1 | 1 = -1;
   private bouncedInAir = false;
   private arc: ArcTravel | null = null;
 
@@ -63,6 +75,7 @@ export class PetPhysics {
     this.lastGroundedY = surface.y;
     this.bouncedInAir = false;
     this.arc = null;
+    this.groundSpeed = 0;
     this.tilt.target = 0;
     this.squash.target = 1;
   }
@@ -169,20 +182,53 @@ export class PetPhysics {
     this.squash.impulse(-0.55);
   }
 
-  /** Moves horizontally while grounded on the current surface. Returns true if reached boundary. */
+  /**
+   * Walks along the current surface toward `facing`, easing the actual ground speed toward the
+   * requested pace (quick push-off, quicker braking). Returns true if a boundary was reached.
+   */
   walkStep(speedPxPerSec: number, dt: number, surface: PlatformSurface): boolean {
-    const nextX = this.x + this.facing * speedPxPerSec * dt;
+    this.walkRequested = true;
+    if (this.facing !== this.lastWalkFacing) {
+      // Turning around kills most of the momentum
+      this.groundSpeed *= 0.3;
+      this.lastWalkFacing = this.facing;
+    }
+    const accel = Math.max(240, speedPxPerSec * 4.2);
+    if (this.groundSpeed < speedPxPerSec) {
+      this.groundSpeed = Math.min(speedPxPerSec, this.groundSpeed + accel * dt);
+    } else {
+      this.groundSpeed = Math.max(speedPxPerSec, this.groundSpeed - accel * 1.5 * dt);
+    }
+    return this.advanceOnGround(this.groundSpeed * dt, surface);
+  }
+
+  /** Instant burst of ground speed that then coasts to a stop (lunges, recoils, skids). */
+  lunge(speedPxPerSec: number): void {
+    if (this.mode !== 'ground') return;
+    this.lastWalkFacing = this.facing;
+    this.groundSpeed = Math.max(this.groundSpeed, speedPxPerSec);
+  }
+
+  private advanceOnGround(distance: number, surface: PlatformSurface): boolean {
+    const startX = this.x;
+    const nextX = this.x + this.facing * distance;
+    let hitEdge = false;
     if (nextX <= surface.left) {
       this.x = surface.left;
-      return true;
-    }
-    if (nextX >= surface.right) {
+      hitEdge = true;
+    } else if (nextX >= surface.right) {
       this.x = surface.right;
-      return true;
+      hitEdge = true;
+    } else {
+      this.x = nextX;
+      this.y = surface.y;
     }
-    this.x = nextX;
-    this.y = surface.y;
-    return false;
+    const moved = Math.abs(this.x - startX);
+    if (moved > 0) {
+      this.stridePhase = (this.stridePhase + moved / strideLength(this.groundSpeed)) % 1;
+    }
+    if (hitEdge) this.groundSpeed = 0;
+    return hitEdge;
   }
 
   /** Finds the highest surface beneath (atX, startY..endY). */
@@ -200,6 +246,17 @@ export class PetPhysics {
   /** Advances physics & springs by dt seconds. Emits a LandingEvent on surface contact. */
   step(dt: number, layout: WorldLayout): LandingEvent | null {
     let landing: LandingEvent | null = null;
+
+    if (this.mode !== 'ground') {
+      this.groundSpeed = 0;
+    } else if (!this.walkRequested && this.groundSpeed > 0) {
+      // Nobody asked to keep walking this frame: brake and coast the last few pixels
+      const decel = Math.max(380, this.groundSpeed * 7);
+      this.groundSpeed = Math.max(0, this.groundSpeed - decel * dt);
+      const surface = layout.allSurfaces.find(s => s.id === this.groundedSurfaceId);
+      if (surface && this.groundSpeed > 0) this.advanceOnGround(this.groundSpeed * dt, surface);
+    }
+    this.walkRequested = false;
 
     if (this.mode === 'arc' && this.arc) {
       this.arc.elapsed += dt;

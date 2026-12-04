@@ -88,12 +88,42 @@ const pet = createPet({ platforms: ['.card'] });
 
 pet.dropProp(PetProp.Fish);       // 扔道具：Wand / Yarn / Paper / Fish / Box / Cup
 pet.react('celebrate');           // 业务联动：'happy' | 'curious' | 'startle' | 'typing' | 'celebrate'
-pet.triggerBehavior('curl-ball'); // 手动触发动作：knead / shake-off / sneeze / yawn / sunbathe / curl-ball 等
+pet.triggerBehavior('curl-ball'); // 手动触发动作：groom / head-bunt / hungry-meow / knead / shake-off / sneeze / yawn / sunbathe / curl-ball 等
 pet.addPlatform('.dialog');       // 运行时动态增删踏板（removePlatform / setPlatforms）
 pet.setSkin('ragdoll');           // 切换毛色；setSound(true, 0.3) 开关音效
 ```
 
 > 玩法小提示：慢划撸毛呼噜、按住拎起变成液体猫、连戳会炸毛冷战（撸毛或喂小鱼干哄好）、开启 `contextMenu: true` 可右键快捷扔道具。
+
+## 像真猫一样：需求驱动的大脑 + 程序化的身体
+
+小猫不再「定时掷骰子」挑动作，而是有一套会随时间变化的内在状态，并把情绪写在尾巴和眼睛上。
+
+**大脑（做什么）**
+
+- **内在需求**：饥饿、无聊、想理毛、想陪伴四项需求随时间上涨，只有对应的行为能降下来（吃小鱼干 / 玩耍 / 舔毛 / 撸毛蹭蹭）；另有几秒内涨落的「兴奋度」。
+- **效用选择**：每次决策 = 行为基础权重 × 需求紧迫度 × 新鲜感（刚做过的会腻）× 行为链（睡醒→伸懒腰/打哈欠、吃完→舔毛、踩奶→蜷睡、摔跤→强行理毛挽尊）× 昼夜节律（晨昏最活跃、凌晨最困）。
+- **注意力**：附近持续晃动的光标会吸引它转眼去看，看久了会腻；光标停在脸旁不动，它会回你一个「慢眨眼」。
+- **新行为**：`groom` 舔毛洗脸、`head-bunt` 竖尾巴走过来蹭光标、`hungry-meow` 饿了坐下喵喵讨食、`chatter` 对够不着的光标咔咔叫，以及睡梦中的抽动、跑酷后的喘气。
+
+**身体（怎么动）**
+
+- **程序化尾巴**：尾巴是一条 8 段弹簧链，在手绘尾巴造型之间平滑过渡，并随身体运动产生拖尾与甩动；放松时慢摆、专注时只抖尾尖、被戳烦了大幅甩尾（发怒前的预警）、开心时竖直颤抖、受惊炸成瓶刷、被拎起时自然下垂。
+- **眼睛**：视线二维平滑追踪；瞳孔在放松时是细缝、狩猎/受惊/夜间放大；眨眼、慢眨眼、犯困半眯都由程序化眼睑完成。
+- **步态**：起步加速、停步滑行，走路帧按**实际位移**推进（不再原地滑步），转身有翻面过渡。
+
+```ts
+const pet = createPet({ metabolism: 1 }); // 需求累积速度倍率，0 关闭需求系统
+
+const { mood, thought, attention } = pet.getState();
+mood.hunger;   // 0 刚吃饱 .. 1 饿坏了（同理 boredom / grooming / social / arousal / energy）
+thought;       // 上一次自主决策：选了什么、前几名候选及其占比、当时最紧迫的需求
+attention;     // 当前在看什么：'cursor' | 'prop' | 'peer' | 'typing' | 'point' | 'none'
+```
+
+> 自定义行为可在 `defineBehavior` 中声明 `relieves`（满足哪项需求）、`tempo`（`'active'` / `'restful'`）、`leadsTo`（之后更容易接什么）、`refractoryMs`（多久不想重复），并在 `resolveVisual` 里返回 `tail` 覆盖尾巴肢体语言。
+>
+> 没有任何食物来源（未开启自动掉落、也从未喂过）时，饥饿不会涨到讨食线以上，小猫不会对着喂不了它的页面一直叫。
 
 ## 常用配置（`createPet` / `usePet`）
 
@@ -107,9 +137,12 @@ pet.setSkin('ragdoll');           // 切换毛色；setSound(true, 0.3) 开关�
 | `contextMenu` / `watchTyping` | `false` / `true` | 右键菜单 / 打字互动 |
 | `propDrop` | 自动掉落 | `{ enabled?: boolean; interval?: [number, number] }` |
 | `speed` / `durations` | `1` / `undefined` | 整体节奏倍率（`0.25~3`）/ 单独覆盖某动作时长（ms） |
+| `metabolism` | `1` | 饥饿/无聊/理毛/社交需求的累积速度倍率（`0` 关闭需求系统） |
+| `proceduralTail` | `true` | 程序化弹簧尾巴（关闭后回退为逐帧尾巴） |
+| `reducedMotion` | `'auto'` | `'auto'` 跟随系统「减少动态效果」（开启时宠物静止）/ `'always'` 始终静止 / `'never'` 始终播放 |
 | `zIndex` | `1000` | 图层层级 |
 
-完整返回方法：`walk()`、`jump()`、`sleep()`、`home()`、`triggerBehavior(id)`、`dropProp(propId?, x?)`、`react(signal, targetX?)`、`setSpecies(species, skinId?)`、`setSkin(skinId)`、`listSkins()`、`setSound(enabled, volume?)`、`setSpeed(speed)`、`addPlatform(target, label?)`、`removePlatform(target)`、`setPlatforms(selectors?)`、`getState()`、`destroy()`。
+完整返回方法：`walk()`、`jump()`、`sleep()`、`home()`、`triggerBehavior(id)`、`dropProp(propId?, x?)`、`react(signal, targetX?)`、`setSpecies(species, skinId?)`、`setSkin(skinId)`、`listSkins()`、`setSound(enabled, volume?)`、`setSpeed(speed)`、`setReducedMotion(mode)`、`addPlatform(target, label?)`、`removePlatform(target)`、`setPlatforms(selectors?)`、`getState()`、`destroy()`。
 
 ## License
 
