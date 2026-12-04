@@ -57,11 +57,15 @@ export {
   listPetSpecies,
   DEFAULT_EMOTES,
   createEmotes,
+  auditSpecies,
 } from './species/registry';
+export type { SpeciesAudit } from './species/registry';
 export { defineProp, registerProp, getPropDefinition, listPropDefinitions } from './props/registry';
 export { createQuadrupedKit, hasQuadrupedPalette } from './render/quadruped-kit';
 export { TailRig, NEUTRAL_TAIL, tailShapeAngle } from './render/tail-rig';
 export type { TailRaster, TailStepInput } from './render/tail-rig';
+export { SpineRig, NEUTRAL_SPINE } from './render/spine-rig';
+export type { SpineShape, SpineWarp } from './render/spine-rig';
 export type {
   QuadrupedBodyOverrides,
   QuadrupedHeadSet,
@@ -74,6 +78,7 @@ export {
   prerenderGrid,
   compileSpeciesSprites,
   resolveAvailablePose,
+  POSE_FALLBACK,
   EXTENDED_POSE_FALLBACK,
 } from './render/pixel-composer';
 export type { PixelLayer, CompiledSpeciesSprites } from './render/pixel-composer';
@@ -86,7 +91,17 @@ export {
   headBuntBehavior,
   hungryMeowBehavior,
   chatterBehavior,
+  type CatActivity,
 } from './species/cat';
+// What makes a cat a cat: reusable by any feline species
+export {
+  felineBodyLanguage,
+  felineEthogram,
+  felineVoice,
+  felineTailIntent,
+  felineSpinePosture,
+  felinePurrLevel,
+} from './species/feline';
 export {
   catSkins,
   tuxedoCatSkin,
@@ -113,42 +128,76 @@ export {
 // Core primitives
 export { DampedSpring } from './core/spring';
 export { DriveSystem, circadianActivity, driveUrgency, DRIVE_NAMES } from './core/drives';
-export { ETHOGRAM, scoreBehaviors } from './core/behavior-selector';
+export { scoreBehaviors } from './core/behavior-selector';
 export type { BehaviorMemory, ScoredBehavior } from './core/behavior-selector';
 export { SoundEngine } from './core/sound';
+export { GENERIC_SOUNDS } from './core/sound-library';
+
+// The species contract: what the core asks of (and assumes about) any animal
+export {
+  speciesTraits,
+  resolveBodyMetrics,
+  DEFAULT_ETHOGRAM,
+  DEFAULT_NEED_MINUTES,
+  type SpeciesTraits,
+} from './core/species-traits';
+export { builtinActivityTags, isBuiltinActivity, ACTIVITY_TAGS } from './core/activities';
+export { baseTailIntent, basePupilDilation, baseSpinePosture } from './core/body-language';
+export { crepuscularActivity, diurnalActivity, nocturnalActivity, resolveRhythm } from './core/rhythm';
+export { CORE_ACTIVITY_VISUALS } from './core/activity-visuals';
+export { BondEconomy } from './core/bond';
 export { PetHub, globalPetHub, type PeerSnapshot, type PeerSocialKind } from './core/pet-hub';
 export { PlatformRegistry, platformRegistry, VIEWPORT_FLOOR_ID } from './core/platform-registry';
 
 // Public TypeScript contracts
 export type {
+  ActivityTag,
   ActivityTransitionOptions,
+  ActivityVisual,
+  ActivityVisualResolver,
   AutonomousBehaviorSpec,
   BehaviorContext,
+  BodyLanguageInput,
+  BuiltinPetActivity,
+  BuiltinPetEmotes,
+  BuiltinPetPose,
+  BuiltinSoundName,
   CorePetPose,
   DriveName,
+  EarFlickPatch,
   ExtendedPetPose,
   EyeAnchor,
   EyeState,
   LandingSummary,
   PetActivity,
+  PetActivityDefinition,
   PetBehaviorConfig,
+  PetBodyLanguage,
+  PetBodyMetrics,
   PetController,
+  PetEmoteKey,
   PetEmotes,
+  PetEthogram,
+  PetFrames,
   PetInteractionHooks,
   PetMoodState,
   PetOptions,
   PetPalette,
   PetPersonality,
   PetPose,
+  PetPoseTraits,
+  PetPosture,
   PetProfile,
   PetPropId,
   PetReactionSignal,
+  PetRhythm,
   PetSkinDefinition,
   PetSnapshot,
   PetSpeciesDefinition,
   PetSpriteRig,
   PetTemperament,
   PetThought,
+  PetVoice,
   PixelGrid,
   PlatformSurface,
   PropApproachStyle,
@@ -158,6 +207,10 @@ export type {
   PropKind,
   PropPhysicsConfig,
   SoundEffectName,
+  SoundRecipe,
+  SoundSynth,
+  SpineIntent,
+  SpineStrip,
   TailAnchor,
   TailIntent,
   TailShape,

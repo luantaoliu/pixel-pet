@@ -1,15 +1,16 @@
 import type {
-  CorePetPose,
+  BuiltinPetPose,
   EyeAnchor,
-  ExtendedPetPose,
   EyeState,
   PetPalette,
   PetPose,
+  PetPoseTraits,
   PetSkinDefinition,
   PetSpeciesDefinition,
   PixelGrid,
   TailAnchor,
 } from '../types';
+import type { SpineShape } from './spine-rig';
 import type { TailRaster } from './tail-rig';
 
 /** Extra logical pixels around the sprite grid so a swinging tail is never clipped. */
@@ -23,7 +24,33 @@ export interface PixelLayer {
   flipY?: boolean;
 }
 
-export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPose>> = {
+/**
+ * What to draw when a species (or skin) has no frame for a built-in pose. Chains are followed
+ * until a frame turns up and all of them end at `stand` — the only pose a species must draw.
+ * So a brand-new animal works from its first frame and simply gets more expressive as poses are added.
+ */
+export const POSE_FALLBACK: Readonly<Record<Exclude<BuiltinPetPose, 'stand'>, PetPose>> = {
+  loaf: 'sit',
+  sit: 'stand',
+  blink: 'stand',
+  walk1: 'stand',
+  walk2: 'walk1',
+  walk3: 'walk1',
+  walk4: 'walk2',
+  sleep: 'loaf',
+  dozy: 'loaf',
+  alert: 'stand',
+  happy: 'stand',
+  angry: 'alert',
+  held1: 'alert',
+  held2: 'held1',
+  jump: 'alert',
+  land: 'crouch',
+  crouch: 'loaf',
+  swat: 'alert',
+  groom: 'sit',
+  stretch: 'crouch',
+  eat: 'crouch',
   walk5: 'walk2',
   walk6: 'walk4',
   dizzy: 'land',
@@ -55,6 +82,10 @@ export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPos
   knead3: 'crouch',
   knead4: 'loaf',
   pounce: 'jump',
+  run1: 'walk1',
+  run2: 'walk3',
+  run3: 'walk4',
+  run4: 'walk2',
   bipedal1: 'walk1',
   bipedal2: 'walk3',
   sulk: 'sit',
@@ -68,15 +99,28 @@ export const EXTENDED_POSE_FALLBACK: Readonly<Record<ExtendedPetPose, CorePetPos
   boxPeek: 'crouch',
 };
 
+/** @deprecated Use `POSE_FALLBACK` (it now also covers the core poses). */
+export const EXTENDED_POSE_FALLBACK = POSE_FALLBACK;
+
+/**
+ * The pose that will actually be drawn for `pose`: itself when a frame exists, otherwise the
+ * first available one along its fallback chain (a species' own `poses[...].fallback` first,
+ * then the built-in table), and `stand` when nothing else is left.
+ */
 export function resolveAvailablePose(
   frames: Partial<Record<PetPose, PixelGrid>>,
-  pose: PetPose
+  pose: PetPose,
+  poseTraits?: Readonly<Record<string, PetPoseTraits>>
 ): PetPose {
-  if (frames[pose]) return pose;
-  if (pose in EXTENDED_POSE_FALLBACK) {
-    return EXTENDED_POSE_FALLBACK[pose as ExtendedPetPose];
+  let current = pose;
+  for (let hop = 0; hop < 8; hop++) {
+    if (frames[current]) return current;
+    const next: PetPose | undefined =
+      poseTraits?.[current]?.fallback ?? (POSE_FALLBACK as Readonly<Record<string, PetPose>>)[current];
+    if (!next || next === current) break;
+    current = next;
   }
-  return 'loaf';
+  return 'stand';
 }
 
 export function composeGrid(
@@ -141,6 +185,16 @@ export interface CompiledTailRig {
   outlineColor: string;
 }
 
+/** A pose's flexible back contour with palette tokens resolved to colors. */
+export interface CompiledSpine extends SpineShape {
+  edgeColors: string[];
+  fillColors: string[];
+}
+
+export type EarFlick = 'front' | 'back' | 'both';
+
+type ColoredEdit = readonly [x: number, y: number, color: string | null];
+
 export interface CompiledSpeciesSprites {
   species: PetSpeciesDefinition;
   skinId: string | null;
@@ -151,6 +205,10 @@ export interface CompiledSpeciesSprites {
   canvases: Partial<Record<PetPose, HTMLCanvasElement>>;
   /** Present when the skin/species ships a procedural tail rig. */
   tail: CompiledTailRig | null;
+  /** Flexible back contours per pose (procedural spine). */
+  spines: Partial<Record<PetPose, CompiledSpine>>;
+  /** Ear-flick pixel patches per pose. */
+  ears: Partial<Record<PetPose, { front: ColoredEdit[]; back: ColoredEdit[] }>>;
 }
 
 /** Compiles all defined poses for a species + optional skin override into cached offscreen canvases. */
@@ -172,20 +230,43 @@ export function compileSpeciesSprites(
   }
 
   let tail: CompiledTailRig | null = null;
-  if (rig && rig.tail.ramp.length > 0) {
+  const tailSpec = rig?.tail;
+  if (rig && tailSpec && tailSpec.ramp.length > 0) {
     const bodyCanvases: Partial<Record<PetPose, HTMLCanvasElement>> = {};
     for (const pose of Object.keys(rig.bodyFrames) as PetPose[]) {
       const grid = rig.bodyFrames[pose];
       if (grid && rig.tailAnchors[pose]) bodyCanvases[pose] = prerenderGrid(grid, palette);
     }
-    const fallback = palette.l ?? palette[rig.tail.ramp[0]] ?? '#888888';
+    const fallback = palette.l ?? palette[tailSpec.ramp[0]] ?? '#888888';
     tail = {
       bodyCanvases,
       anchors: rig.tailAnchors,
-      length: rig.tail.length,
-      rampColors: rig.tail.ramp.map(token => palette[token] ?? fallback),
-      outlineColor: palette[rig.tail.outline] ?? '#222222',
+      length: tailSpec.length,
+      rampColors: tailSpec.ramp.map(token => palette[token] ?? fallback),
+      outlineColor: palette[tailSpec.outline] ?? '#222222',
     };
+  }
+
+  const spines: CompiledSpeciesSprites['spines'] = {};
+  const ears: CompiledSpeciesSprites['ears'] = {};
+  if (rig) {
+    const outline = palette[tailSpec?.outline ?? 'o'] ?? '#222222';
+    for (const pose of Object.keys(rig.spines ?? {}) as PetPose[]) {
+      const strip = rig.spines![pose]!;
+      spines[pose] = {
+        x: strip.x,
+        top: strip.top,
+        canLower: strip.canLower,
+        edgeColors: strip.edge.map(token => palette[token] ?? outline),
+        fillColors: strip.fill.map(token => palette[token] ?? outline),
+      };
+    }
+    for (const pose of Object.keys(rig.ears ?? {}) as PetPose[]) {
+      const patch = rig.ears![pose]!;
+      const colored = (edits: ReadonlyArray<readonly [number, number, string | null]>): ColoredEdit[] =>
+        edits.map(([x, y, token]) => [x, y, token ? palette[token] ?? outline : null] as const);
+      ears[pose] = { front: colored(patch.front), back: colored(patch.back) };
+    }
   }
 
   return {
@@ -197,6 +278,8 @@ export function compileSpeciesSprites(
     eyeAnchors,
     canvases,
     tail,
+    spines,
+    ears,
   };
 }
 
@@ -213,12 +296,85 @@ export interface DrawPetOptions {
   eyes?: EyeState | number;
   /** Rasterized procedural tail for this frame (drawn beneath the tail-less body). */
   tail?: TailRaster | null;
+  /** Whole-pixel lift per back column from the procedural spine (see `resolveSpine`). */
+  spine?: readonly number[] | null;
+  /** Swivel an ear tip outward for this frame. */
+  ears?: EarFlick | null;
+}
+
+/**
+ * The flexible back contour usable for `pose` right now, or null.
+ * (Only when the tail is not baked into the frame, since a baked tail may sit right on that contour.)
+ */
+export function resolveSpine(
+  compiled: CompiledSpeciesSprites,
+  requestedPose: PetPose,
+  proceduralTail: boolean
+): CompiledSpine | null {
+  const pose = resolveAvailablePose(compiled.frames, requestedPose, compiled.species.poses);
+  const strip = compiled.spines[pose];
+  if (!strip) return null;
+  const hasBakedTail = !!compiled.tail?.anchors[pose] && !proceduralTail;
+  return hasBakedTail ? null : strip;
+}
+
+let scratch: HTMLCanvasElement | null = null;
+
+/** Copies `src` into a logical-size scratch canvas and applies the per-pixel body edits (spine, ears). */
+function composeBody(
+  src: HTMLCanvasElement,
+  spine: CompiledSpine | undefined,
+  offsets: readonly number[] | null | undefined,
+  earEdits: ReadonlyArray<ColoredEdit> | null
+): HTMLCanvasElement {
+  if (!scratch) scratch = document.createElement('canvas');
+  if (scratch.width !== src.width || scratch.height !== src.height) {
+    scratch.width = src.width;
+    scratch.height = src.height;
+  }
+  const ctx = scratch.getContext('2d');
+  if (!ctx) return src;
+  ctx.clearRect(0, 0, scratch.width, scratch.height);
+  ctx.drawImage(src, 0, 0);
+
+  if (spine && offsets) {
+    for (let i = 0; i < spine.top.length; i++) {
+      const lift = offsets[i] ?? 0;
+      if (lift === 0) continue;
+      const x = spine.x + i;
+      const top = spine.top[i];
+      if (lift > 0) {
+        // Back rises: outline moves up, the fur under it stretches to fill the gap
+        ctx.fillStyle = spine.fillColors[i];
+        ctx.fillRect(x, top - lift + 1, 1, lift);
+        ctx.fillStyle = spine.edgeColors[i];
+        ctx.fillRect(x, top - lift, 1, 1);
+      } else {
+        // Back dips: outline drops onto the row of fur beneath it
+        ctx.clearRect(x, top, 1, -lift);
+        ctx.fillStyle = spine.edgeColors[i];
+        ctx.fillRect(x, top - lift, 1, 1);
+      }
+    }
+  }
+
+  if (earEdits) {
+    for (const [x, y, color] of earEdits) {
+      if (color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, 1, 1);
+      } else {
+        ctx.clearRect(x, y, 1, 1);
+      }
+    }
+  }
+  return scratch;
 }
 
 /** True when `pose` can be drawn with the procedural tail (tail-less frame + anchor available). */
 export function resolveTailAnchor(compiled: CompiledSpeciesSprites, requestedPose: PetPose): TailAnchor | null {
   if (!compiled.tail) return null;
-  const pose = resolveAvailablePose(compiled.frames, requestedPose);
+  const pose = resolveAvailablePose(compiled.frames, requestedPose, compiled.species.poses);
   return compiled.tail.bodyCanvases[pose] ? compiled.tail.anchors[pose] ?? null : null;
 }
 
@@ -296,12 +452,22 @@ export function drawPetPose(
 ): void {
   const { species, frames, eyeAnchors, canvases } = compiled;
   const opts: DrawPetOptions = typeof options === 'number' ? { eyes: options } : options;
-  const pose = resolveAvailablePose(frames, requestedPose);
+  const pose = resolveAvailablePose(frames, requestedPose, species.poses);
   const ps = species.pixelSize;
   const tailRig = compiled.tail;
   const useTail = !!(opts.tail && tailRig && tailRig.bodyCanvases[pose] && tailRig.anchors[pose]);
-  const src = (useTail ? tailRig!.bodyCanvases[pose] : canvases[pose]) ?? canvases.loaf;
-  if (!src) return;
+  const baseSrc = (useTail ? tailRig!.bodyCanvases[pose] : canvases[pose]) ?? canvases.stand;
+  if (!baseSrc) return;
+
+  // Per-pixel body edits happen at logical resolution, before the body covers the tail
+  const spine = opts.spine?.some(lift => lift !== 0) ? compiled.spines[pose] : undefined;
+  const earPatch = opts.ears ? compiled.ears[pose] : undefined;
+  const earEdits = earPatch
+    ? opts.ears === 'both'
+      ? [...earPatch.front, ...earPatch.back]
+      : earPatch[opts.ears as 'front' | 'back']
+    : null;
+  const src = spine || earEdits?.length ? composeBody(baseSrc, spine, opts.spine, earEdits) : baseSrc;
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.imageSmoothingEnabled = false;

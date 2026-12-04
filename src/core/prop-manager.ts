@@ -31,6 +31,8 @@ export interface ActiveProp {
   hasLandedOnce: boolean;
   /** True once an edge-push prop (e.g. cup) has been pushed off an elevated platform. */
   pushedOffEdge?: boolean;
+  /** True when the user gave or handled this prop (a gift counts for more than a timed drop). */
+  fromUser?: boolean;
 }
 
 export interface PropEvents {
@@ -201,6 +203,7 @@ export class PropManager {
   /** User pokes a prop directly to bounce it and attract the pet. */
   poke(prop: ActiveProp, awayFromX?: number): void {
     if (prop.phase === 'swatted' || prop.phase === 'consumed') return;
+    prop.fromUser = true;
     const dir = awayFromX != null && Math.abs(prop.x - awayFromX) > 2
       ? (prop.x >= awayFromX ? 1 : -1)
       : (Math.random() < 0.5 ? -1 : 1);
@@ -232,6 +235,7 @@ export class PropManager {
   }
 
   dragTo(prop: ActiveProp, x: number, y: number, now: number): void {
+    prop.fromUser = true;
     const motion = prop.dragMotion;
     if (prop.phase !== 'dragged' || !motion || Math.hypot(x - motion.x, y - motion.y) >= 8) {
       prop.dragMotion = { x, y, at: now };
@@ -243,12 +247,13 @@ export class PropManager {
   }
 
   /** Detects if a fast-falling prop just bonked the pet on the head! */
-  findHeadBonk(petX: number, petY: number): ActiveProp | null {
+  /** A falling prop about to land on the pet's head (`headTop` px above the feet, within `halfWidth`). */
+  findHeadBonk(petX: number, petY: number, headTop = 46, halfWidth = 34): ActiveProp | null {
     for (const prop of this.props) {
       if (prop.phase !== 'falling' || prop.vy < 180) continue;
       const dx = Math.abs(prop.x - petX);
-      const dy = prop.y - (petY - 46);
-      if (dx < 34 && dy > -18 && dy < 22) {
+      const dy = prop.y - (petY - headTop);
+      if (dx < halfWidth && dy > -18 && dy < 22) {
         return prop;
       }
     }

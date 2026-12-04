@@ -1,4 +1,5 @@
 import type {
+  BuiltinPetPose,
   EyeAnchor,
   PetPalette,
   PetPose,
@@ -7,7 +8,8 @@ import type {
   TailAnchor,
   TailShape,
 } from '../types';
-import { composeGrid as composeLayers, type PixelLayer } from './pixel-composer';
+import type { PixelLayer } from './pixel-composer';
+import { createRigRecorder } from './rig-recorder';
 
 /**
  * Reusable chibi quadruped sprite kit (32x18 logical grid, facing left).
@@ -74,7 +76,7 @@ export interface QuadrupedKitInput {
 export interface QuadrupedKitOutput {
   grid: { width: number; height: number };
   footBaseline: number;
-  frames: Record<PetPose, PixelGrid>;
+  frames: Record<BuiltinPetPose, PixelGrid>;
   eyeAnchors: Partial<Record<PetPose, readonly EyeAnchor[]>>;
   /** Tail-less frames + tail anchors + color ramp for the procedural spring-chain tail. */
   rig: PetSpriteRig;
@@ -287,34 +289,6 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     const recolor = far ? farLegRecolor : nearLegRecolor;
     return recolor ? { grid, x, y, recolor } : { grid, x, y };
   };
-  // Every pose is composed from layers; remember which layer was the tail so each frame also
-  // yields a tail-less twin + anchor for the procedural tail (later entries win on aliased grids).
-  const tailShapeOf = new Map<PixelGrid, TailShape>([
-    [TAIL_DROOP, 'droop'],
-    [tails.puff, 'puff'],
-    [tails.low, 'low'],
-    [tails.curl, 'curl'],
-    [tails.mid, 'mid'],
-    [tails.sway, 'sway'],
-    [tails.up, 'up'],
-  ]);
-  const rigByFrame = new Map<PixelGrid, { body: PixelGrid; anchor: TailAnchor }>();
-  const composeGrid = (
-    width: number,
-    height: number,
-    layers: ReadonlyArray<PixelLayer | null | undefined>
-  ): PixelGrid => {
-    const full = composeLayers(width, height, layers);
-    const tailLayer = layers.find(layer => !!layer && tailShapeOf.has(layer.grid));
-    if (tailLayer) {
-      rigByFrame.set(full, {
-        body: composeLayers(width, height, layers.filter(layer => layer !== tailLayer)),
-        anchor: tailRootFor(tailShapeOf.get(tailLayer.grid)!, tailLayer.x, tailLayer.y),
-      });
-    }
-    return full;
-  };
-
   const bodies: Required<QuadrupedBodyOverrides> = {
     stand: input.bodies?.stand ?? DEFAULT_BODIES.stand,
     loaf: input.bodies?.loaf ?? DEFAULT_BODIES.loaf,
@@ -324,6 +298,36 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     stretch: input.bodies?.stretch ?? DEFAULT_BODIES.stretch,
     belly: input.bodies?.belly ?? DEFAULT_BODIES.belly,
   };
+
+  // Every pose is composed from layers. Composing through a rig recorder also yields, per frame:
+  //  - which layer was the tail  -> a tail-less twin + anchor for the procedural tail
+  //  - where the torso's back contour is exposed -> a flexible strip for the procedural spine
+  //  - where an unobstructed, upright head sits -> pixel patches for ear flicks
+  const earRow = head.open[0];
+  const earMid = Math.floor(earRow.length / 2);
+  const recorder = createRigRecorder({
+    tails: new Map<PixelGrid, TailShape>([
+      [TAIL_DROOP, 'droop'],
+      [tails.puff, 'puff'],
+      [tails.low, 'low'],
+      [tails.curl, 'curl'],
+      [tails.mid, 'mid'],
+      [tails.sway, 'sway'],
+      [tails.up, 'up'],
+    ]),
+    tailRoot: tailRootFor,
+    flexBodies: [bodies.stand, bodies.loaf, bodies.sit, bodies.sleep, bodies.angry],
+    ears: {
+      // Heads that keep the ears upright; an alert head's top row shows them swivelled outward
+      heads: [head.open, head.blink, head.happy, head.dozy, head.sleep, head.dizzy].filter(
+        (grid): grid is PixelGrid => !!grid && grid[0] === earRow
+      ),
+      rest: earRow,
+      front: head.alert[0].slice(0, earMid) + earRow.slice(earMid),
+      back: earRow.slice(0, earMid + 1) + head.alert[0].slice(earMid + 1),
+    },
+  });
+  const composeGrid = recorder.compose;
 
   const makeStand = (opts: {
     headGrid?: PixelGrid;
@@ -443,6 +447,70 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     backFar: LEG_LIFT_FWD,
     bfDx: -1,
     tail: tails.mid,
+    tailY: 3,
+  });
+
+  // 4-frame gallop for sprints (zoomies): flight with all legs flung out -> front paws plant ->
+  // gather with hind paws swinging under -> hind legs drive off. The procedural spine arches the
+  // back in the gather and flattens it in flight.
+  const run1 = makeStand({
+    bodyY: 7,
+    headY: 3,
+    frontNear: LEG_REACH,
+    fnDx: -3,
+    fnDy: -1,
+    frontFar: LEG_REACH,
+    ffDx: -2,
+    ffDy: -1,
+    backNear: LEG_JUMP_B,
+    bnDx: 2,
+    bnDy: -1,
+    backFar: LEG_JUMP_B,
+    bfDx: 2,
+    bfDy: -1,
+    tail: tails.curl,
+    tailY: 3,
+  });
+  const run2 = makeStand({
+    bodyY: 8,
+    headY: 5,
+    frontNear: LEG_FWD,
+    fnDx: -1,
+    frontFar: LEG_STAND,
+    backNear: LEG_LIFT_FWD,
+    bnDx: -2,
+    backFar: LEG_LIFT_FWD,
+    bfDx: -3,
+    tail: tails.up,
+    tailY: 3,
+  });
+  const run3 = makeStand({
+    bodyY: 7,
+    headY: 4,
+    frontNear: LEG_BACK,
+    fnDx: 1,
+    frontFar: LEG_BACK,
+    backNear: LEG_FWD,
+    bnDx: -3,
+    backFar: LEG_REACH,
+    bfDx: -3,
+    tail: tails.mid,
+    tailY: 2,
+  });
+  const run4 = makeStand({
+    bodyY: 7,
+    headY: 3,
+    frontNear: LEG_LIFT_FWD,
+    fnDx: -2,
+    fnDy: -1,
+    frontFar: LEG_LIFT_FWD,
+    ffDx: -1,
+    ffDy: -1,
+    backNear: LEG_BACK,
+    bnDx: 1,
+    backFar: LEG_STAND,
+    bfDx: 1,
+    tail: tails.curl,
     tailY: 3,
   });
 
@@ -928,6 +996,10 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     walk4,
     walk5,
     walk6,
+    run1,
+    run2,
+    run3,
+    run4,
     sit,
     sleep,
     dozy,
@@ -1012,6 +1084,10 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     walk4: shiftAnchors(baseAnchors, 2, 4),
     walk5: shiftAnchors(baseAnchors, 2, 3),
     walk6: shiftAnchors(baseAnchors, 2, 4),
+    run1: shiftAnchors(baseAnchors, 2, 3),
+    run2: shiftAnchors(baseAnchors, 2, 5),
+    run3: shiftAnchors(baseAnchors, 2, 4),
+    run4: shiftAnchors(baseAnchors, 2, 3),
     sit: shiftAnchors(baseAnchors, 5, 2),
     sitSway: shiftAnchors(baseAnchors, 5, 2),
     sitSway2: shiftAnchors(baseAnchors, 5, 2),
@@ -1028,14 +1104,6 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     boxPeek: shiftAnchors(baseAnchors, 9, 2),
   };
 
-  const bodyFrames: Partial<Record<PetPose, PixelGrid>> = {};
-  const tailAnchors: Partial<Record<PetPose, TailAnchor>> = {};
-  for (const pose of Object.keys(frames) as PetPose[]) {
-    const entry = rigByFrame.get(frames[pose]);
-    if (!entry) continue;
-    bodyFrames[pose] = entry.body;
-    tailAnchors[pose] = entry.anchor;
-  }
   const ramp = sampleTailRamp(tails.up);
 
   return {
@@ -1044,8 +1112,7 @@ export function createQuadrupedKit(input: QuadrupedKitInput): QuadrupedKitOutput
     frames,
     eyeAnchors,
     rig: {
-      bodyFrames,
-      tailAnchors,
+      ...recorder.build(frames),
       tail: { length: ramp.length + 2, ramp, outline: 'o' },
     },
   };

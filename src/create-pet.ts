@@ -14,10 +14,13 @@ import {
   compileSpeciesSprites,
   drawPetPose,
   prerenderGrid,
+  resolveSpine,
   resolveTailAnchor,
   SPRITE_PAD,
   type CompiledSpeciesSprites,
 } from './render/pixel-composer';
+import { postureLevel, type PostureLevel } from './render/posture';
+import { SpineRig } from './render/spine-rig';
 import { TailRig, type TailRaster } from './render/tail-rig';
 import { renderPixelHeartsMarkup } from './render/pixel-hearts';
 import {
@@ -164,6 +167,7 @@ export function createPet(options: PetOptions = {}): PetController {
     durations: options.durations,
     decisionInterval: options.decisionInterval,
     metabolism: options.metabolism,
+    bondRate: options.bondRate,
   });
 
   // Procedural spring-chain tail (only for skins/species that ship a rig)
@@ -174,9 +178,14 @@ export function createPet(options: PetOptions = {}): PetController {
     tailRig = rig ? new TailRig(rig.length, rig.rampColors.length) : null;
   }
   rebuildTailRig();
+  // Procedural back (breathing, gait flex, landing give, rising to a stroking hand)
+  const spineRig = new SpineRig();
   let lastBodyX: number | null = null;
   let lastBodyY = 0;
   let lastHopY = 0;
+  let lastVelY = 0;
+  let lastFootfall = 0;
+  let lastPosture: PostureLevel | null = null;
   let flipAnim: number | null = null;
 
   let savedPosition: PetPosition | undefined;
@@ -278,6 +287,8 @@ export function createPet(options: PetOptions = {}): PetController {
       petEl.style.height = `${h}px`;
       petEl.setAttribute('aria-label', `${getDisplayName()}，可点击、撸毛、拖动，右键扔道具`);
     }
+    // The ground shadow is as wide as the species' body
+    if (shadowEl) shadowEl.style.width = `${brain.metrics.shadowWidth}px`;
     if (spriteCanvas) {
       // The canvas overhangs the hit box so a swinging tail is never clipped
       const ps = activeSpecies.pixelSize;
@@ -414,14 +425,17 @@ export function createPet(options: PetOptions = {}): PetController {
   function drawStatusVfx(now: number): void {
     if (!fxCtx) return;
     const act = brain.activity;
-    const headX = physics.x + physics.facing * 26;
+    // Effects sit where this species' head / nose actually is
+    const metrics = brain.metrics;
+    const halfWidth = getCanvasWidth() / 2;
+    const headX = physics.x + physics.facing * (metrics.head.x - 4);
     const headY = physics.y - getCanvasHeight() + 14;
 
     if (act === 'sleep') {
       // Cozy breathing sleep bubble near nose
       const r = 3.2 + (Math.sin(now / 1050) * 0.5 + 0.5) * 4.2;
-      const bx = physics.x + physics.facing * 38;
-      const by = physics.y - 16;
+      const bx = physics.x + physics.facing * metrics.restNose.x;
+      const by = physics.y - metrics.restNose.y;
       fxCtx.save();
       fxCtx.fillStyle = 'rgba(186, 224, 245, 0.58)';
       fxCtx.strokeStyle = 'rgba(92, 134, 168, 0.72)';
@@ -471,8 +485,8 @@ export function createPet(options: PetOptions = {}): PetController {
         fxCtx.save();
         fxCtx.fillStyle = 'rgba(72, 86, 78, 0.72)';
         // Left & right spiky pixel vibration ticks `((` `))` that flicker in 3 phases
-        const leftX = cx - 54 - (phase === 1 ? 3 : 0);
-        const rightX = cx + 52 + (phase === 2 ? 3 : 0);
+        const leftX = cx - (halfWidth - 10) - (phase === 1 ? 3 : 0);
+        const rightX = cx + (halfWidth - 12) + (phase === 2 ? 3 : 0);
         const yOff = (phase - 1) * 3;
         // Left shiver zig-zag
         fxCtx.fillRect(leftX, cy - 12 + yOff, 3, 3);
@@ -494,8 +508,8 @@ export function createPet(options: PetOptions = {}): PetController {
       if (elapsed >= 1800 && elapsed < 2480) {
         const p = clamp((elapsed - 1800) / 680, 0, 1);
         const dir = physics.facing;
-        const ox = Math.round(physics.x + dir * (44 + p * 26));
-        const oy = Math.round(physics.y - 22 + p * 4);
+        const ox = Math.round(physics.x + dir * (metrics.restNose.x + 6 + p * 26));
+        const oy = Math.round(physics.y - (metrics.restNose.y + 6) + p * 4);
         fxCtx.save();
         fxCtx.globalAlpha = 1 - p * 0.85;
         fxCtx.fillStyle = '#d4e9f7';
@@ -672,6 +686,7 @@ export function createPet(options: PetOptions = {}): PetController {
       onLand(prop, surface, impact) {
         if (impact > 180) {
           particles.emitDust(prop.x, surface.y, clamp(impact / 600, 0.4, 1.2));
+          brain.onNoise(prop.x, now);
         }
         options.onPropLand?.(prop.def.id);
       },
@@ -710,6 +725,19 @@ export function createPet(options: PetOptions = {}): PetController {
     drawFxOverlay(now);
     syncPropView();
 
+    // Sound follows the pet: stereo position, the purr loop, and a soft pat for every footfall
+    if (soundEngine.enabled) {
+      soundEngine.pan = clamp((physics.x / Math.max(1, layout.viewportWidth)) * 2 - 1, -1, 1) * 0.8;
+      soundEngine.setPurr(reducedMotion ? 0 : brain.purrLevel);
+      if (!reducedMotion && physics.mode === 'ground' && physics.groundSpeed > 8) {
+        const footfall = Math.floor(physics.stridePhase * 4);
+        if (footfall !== lastFootfall) {
+          lastFootfall = footfall;
+          soundEngine.play('step', clamp(physics.groundSpeed / 130, 0.3, 1.3));
+        }
+      }
+    }
+
     const visual = brain.resolveVisual(now);
     const { pose, breath, shakeX } = visual;
     const scaleY = reducedMotion ? 1 : clamp(physics.squash.value + breath, 0.52, 1.48);
@@ -724,18 +752,45 @@ export function createPet(options: PetOptions = {}): PetController {
     if (Math.abs(targetFlip - flipAnim) < 0.03) flipAnim = targetFlip;
     const flipX = Math.abs(flipAnim) < 0.16 ? 0.16 * (flipAnim < 0 ? -1 : 1) : flipAnim;
 
+    // Lying down / getting up settles with a soft plop instead of an instant pose swap
+    const posture = postureLevel(pose, activeSpecies.poses);
+    if (lastPosture !== null && posture !== lastPosture && physics.mode === 'ground' && !reducedMotion) {
+      physics.squash.impulse(posture < lastPosture ? -0.95 : 0.85);
+    }
+    lastPosture = posture;
+
+    // Real body motion drives the procedural parts (back first: the tail root rides on the rump)
+    const unit = activeSpecies.pixelSize;
+    const stepDt = Math.max(dt, 1 / 240);
+    const velX = lastBodyX === null ? 0 : (physics.x - lastBodyX) / stepDt;
+    const velY = lastBodyX === null ? 0 : (physics.y - lastBodyY + (hopY - lastHopY)) / stepDt;
+    let spineOffsets: number[] | null = null;
+    let spineKey = '';
+    const spineStrip =
+      compiledSprites && !reducedMotion ? resolveSpine(compiledSprites, pose, !!tailRig) : null;
+    if (!reducedMotion) spineRig.step(dt, visual.spine, (velY - lastVelY) / unit);
+    if (spineStrip) {
+      const warp = spineRig.warp(spineStrip);
+      spineOffsets = warp.offsets;
+      spineKey = warp.key;
+    }
+    lastVelY = velY;
+
     // Procedural tail: fed with the body's real motion so it trails, whips and settles on its own
     let tailRaster: TailRaster | null = null;
     if (tailRig && compiledSprites && !reducedMotion) {
       const anchor = resolveTailAnchor(compiledSprites, pose);
       if (anchor) {
-        const ps = activeSpecies.pixelSize;
-        const stepDt = Math.max(dt, 1 / 240);
-        const velX = lastBodyX === null ? 0 : (physics.x - lastBodyX) / stepDt;
-        const velY = lastBodyX === null ? 0 : (physics.y - lastBodyY + (hopY - lastHopY)) / stepDt;
+        const ps = unit;
+        // The tail root rides up and down with the rump
+        let rumpLift = 0;
+        if (spineStrip && spineOffsets) {
+          const col = Math.max(0, Math.min(spineStrip.top.length - 1, Math.floor(anchor.x) - spineStrip.x));
+          if (anchor.y - spineStrip.top[col] <= 3) rumpLift = spineOffsets[col];
+        }
         tailRig.step(dt, {
           rootX: anchor.x,
-          rootY: anchor.y,
+          rootY: anchor.y - rumpLift,
           shape: anchor.shape,
           intent: visual.tail,
           velX: (-physics.facing * velX) / ps,
@@ -781,10 +836,11 @@ export function createPet(options: PetOptions = {}): PetController {
       : { ...brain.eyes, lid: Math.max(brain.eyes.lid, visual.lid) };
     const ps = activeSpecies.pixelSize;
     const eyeKey = `${Math.round(eyes.lookX * 0.45 * ps)},${Math.round(eyes.lookY * 0.3 * ps)},${Math.round(eyes.dilation * 2 * ps)},${Math.round(eyes.lid * 2 * ps)}`;
-    const drawKey = `${activeSpecies.id}:${activeSkin?.id ?? ''}:${pose}:${eyeKey}:${tailRaster?.key ?? ''}`;
+    const ears = reducedMotion ? null : visual.ears;
+    const drawKey = `${activeSpecies.id}:${activeSkin?.id ?? ''}:${pose}:${eyeKey}:${spineKey}:${ears ?? ''}:${tailRaster?.key ?? ''}`;
     if (drawKey !== lastDrawnKey && spriteCtx && compiledSprites) {
       lastDrawnKey = drawKey;
-      drawPetPose(spriteCtx, compiledSprites, pose, { eyes, tail: tailRaster });
+      drawPetPose(spriteCtx, compiledSprites, pose, { eyes, tail: tailRaster, spine: spineOffsets, ears });
     }
   }
 
@@ -819,6 +875,13 @@ export function createPet(options: PetOptions = {}): PetController {
       if (event.pointerType === 'mouse') {
         const pt = toStageCoords(event.clientX, event.clientY);
         brain.onHoverMove(pt.x, now, getLayout());
+        // Where along the body the hand is (sprite space: 0 = nose side), so the back can rise to meet it
+        if (petEl) {
+          const rect = petEl.getBoundingClientRect();
+          const along = (event.clientX - rect.left) / Math.max(1, rect.width);
+          const facingRight = physics.facing > 0;
+          brain.onStroke((facingRight ? 1 - along : along) * activeSpecies.grid.width, now);
+        }
       }
       return;
     }
@@ -866,6 +929,7 @@ export function createPet(options: PetOptions = {}): PetController {
 
   function onPetPointerLeave(): void {
     brain.onHoverLeave();
+    brain.onStroke(null, performance.now());
   }
 
   function onPetClick(event: MouseEvent): void {
@@ -1073,7 +1137,9 @@ export function createPet(options: PetOptions = {}): PetController {
 
   function dropProp(propId?: PetPropId, x?: number): void {
     closeMenu();
-    propManager.spawn(getLayout(), propId, x);
+    const gift = propManager.spawn(getLayout(), propId, x);
+    // Given by the host/user rather than by the timed drop: it bonds like a real present
+    if (gift) gift.fromUser = true;
   }
 
   function setSpecies(speciesInput: string | PetSpeciesDefinition, skinId?: string): void {
@@ -1084,9 +1150,13 @@ export function createPet(options: PetOptions = {}): PetController {
     activeSkin = resolved.skin;
     compiledSprites = hasDom ? compileSpeciesSprites(resolved.species, resolved.skin) : null;
     rebuildTailRig();
+    // A different animal: new proportions, voice and rhythm before anything is measured or drawn
+    brain.setSpecies(resolved.species);
+    spineRig.reset();
+    lastPosture = null;
+    markLayoutDirty();
     applyCanvasDimensions();
     lastDrawnKey = '';
-    brain.setSpecies(resolved.species);
     options.onSpeciesChange?.(resolved.species.id);
     if (resolved.skin) options.onSkinChange?.(resolved.skin.id);
   }

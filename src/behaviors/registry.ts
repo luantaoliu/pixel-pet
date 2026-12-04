@@ -1,6 +1,12 @@
 import type { AutonomousBehaviorSpec, PetSpeciesDefinition } from '../types';
 
 const globalBehaviors = new Map<string, AutonomousBehaviorSpec>();
+let registryVersion = 0;
+
+/** Bumps whenever the global plugin list changes (lets derived lookups refresh lazily). */
+export function behaviorRegistryVersion(): number {
+  return registryVersion;
+}
 
 /** Validates and freezes an AutonomousBehaviorSpec. */
 export function defineBehavior(spec: AutonomousBehaviorSpec): AutonomousBehaviorSpec {
@@ -11,6 +17,7 @@ export function defineBehavior(spec: AutonomousBehaviorSpec): AutonomousBehavior
 /** Registers a reusable autonomous behavior available to all species (unless disabled). */
 export function registerBehavior(spec: AutonomousBehaviorSpec): AutonomousBehaviorSpec {
   globalBehaviors.set(spec.id, spec);
+  registryVersion++;
   return spec;
 }
 

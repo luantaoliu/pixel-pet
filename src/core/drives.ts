@@ -1,4 +1,6 @@
-import type { DriveName, PetActivity, PetMoodState, PetTemperament } from '../types';
+import type { ActivityTag, DriveName, PetActivity, PetMoodState, PetTemperament } from '../types';
+import { builtinActivityTags } from './activities';
+import { crepuscularActivity } from './rhythm';
 import { clamp } from './spring';
 
 /**
@@ -12,47 +14,21 @@ import { clamp } from './spring';
 
 export const DRIVE_NAMES: readonly DriveName[] = ['hunger', 'boredom', 'grooming', 'social'];
 
-/** Seconds for each need to climb from 0 to 1 at metabolism 1 while awake and idle. */
-const FILL_SECONDS: Readonly<Record<DriveName, number>> = {
+/** Seconds for each need to climb from 0 to 1 at metabolism 1 while awake and idle (species may override). */
+const DEFAULT_FILL_SECONDS: Readonly<Record<DriveName, number>> = {
   hunger: 14 * 60,
   boredom: 4 * 60,
   grooming: 6 * 60,
   social: 7 * 60,
 };
 
-/** Activities that count as play and burn boredom off while they last. */
-const PLAY_ACTIVITIES: ReadonlySet<PetActivity> = new Set([
-  'chase-prop',
-  'crouch-prop',
-  'pounce-prop',
-  'bat-prop',
-  'swat-prop',
-  'push-prop',
-  'fetch-prop',
-  'zoomies',
-  'phantom-hunt',
-  'poke-cursor',
-  'tail-chase',
-  'box-hide',
-  'chatter',
-]);
-
-const ASLEEP: ReadonlySet<PetActivity> = new Set(['sleep', 'curl-ball', 'nod-off']);
-
 /**
- * Crepuscular activity curve: cats (and most pets) peak around dawn and dusk,
- * doze through early afternoon and sleep deepest in the small hours.
- * Returns roughly 0.3 (3am) .. 1.2 (7am / 7:30pm); `null` hour = rhythm disabled.
+ * The default (crepuscular) daily rhythm: peaks around dawn and dusk, a doze in the early
+ * afternoon, deepest sleep in the small hours. Returns roughly 0.3 (3am) .. 1.2 (7am / 7:30pm);
+ * a `null` hour means the rhythm is disabled. Other rhythms live in `rhythm.ts`.
  */
 export function circadianActivity(hour: number | null): number {
-  if (hour === null) return 0.8;
-  const bump = (center: number, width: number) => {
-    let d = Math.abs(hour - center);
-    if (d > 12) d = 24 - d;
-    return Math.exp(-(d * d) / (2 * width * width));
-  };
-  const level = 0.62 + 0.52 * bump(7, 1.8) + 0.58 * bump(19.5, 2.2) - 0.34 * bump(2.5, 2.4) - 0.2 * bump(13.5, 1.8);
-  return clamp(level, 0.25, 1.25);
+  return hour === null ? 0.8 : crepuscularActivity(hour);
 }
 
 /** Non-linear urgency: needs are easy to ignore until they are not. */
@@ -65,8 +41,10 @@ const HUNGER_CEILING_WITHOUT_FOOD = 0.5;
 
 export interface DriveStepInput {
   activity: PetActivity;
+  /** Categories of `activity` (defaults to the built-in classification). */
+  tags?: ReadonlySet<ActivityTag>;
   temperament: PetTemperament;
-  /** Crepuscular activity level (see `circadianActivity`). */
+  /** How lively the species is at this hour (see `rhythm.ts`). */
   circadian: number;
   /** True when treats can show up on their own (e.g. timed drops that include one). */
   foodAvailable?: boolean;
@@ -77,15 +55,24 @@ export class DriveSystem {
   metabolism: number;
   /** A pet that has been fed here before expects to be fed again (hunger may climb all the way). */
   everFed = false;
+  /** How fast each need builds for the current species. */
+  private fillSeconds: Readonly<Record<DriveName, number>> = DEFAULT_FILL_SECONDS;
 
   constructor(private readonly mood: PetMoodState, metabolism = 1) {
     this.metabolism = Math.max(0, metabolism);
   }
 
+  /** Adopts a species' need rates (seconds from 0 to 1 per need). */
+  configure(fillSeconds: Readonly<Record<DriveName, number>>): void {
+    this.fillSeconds = fillSeconds;
+  }
+
   step(dt: number, input: DriveStepInput): void {
     const { mood } = this;
-    const asleep = ASLEEP.has(input.activity);
-    const playing = PLAY_ACTIVITIES.has(input.activity);
+    const FILL_SECONDS = this.fillSeconds;
+    const tags = input.tags ?? builtinActivityTags(input.activity);
+    const asleep = tags.has('asleep');
+    const playing = tags.has('play');
     const rate = this.metabolism * dt;
 
     if (rate > 0) {
@@ -147,7 +134,7 @@ export class DriveSystem {
     if (this.metabolism <= 0) return;
     const seconds = Math.max(0, awayMs) / 1000;
     for (const name of DRIVE_NAMES) {
-      const grown = this.mood[name] + (seconds * this.metabolism) / (FILL_SECONDS[name] * 2.5);
+      const grown = this.mood[name] + (seconds * this.metabolism) / (this.fillSeconds[name] * 2.5);
       this.mood[name] = clamp(grown, 0, 0.85);
     }
     this.mood.arousal = 0.1;

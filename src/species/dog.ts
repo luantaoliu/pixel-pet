@@ -590,6 +590,7 @@ const tailChaseBehavior = defineBehavior({
   id: 'tail-chase',
   label: '追尾巴转圈',
   activity: 'tail-chase',
+  tags: ['play', 'eyes-ahead'],
   weight(ctx) {
     if (ctx.mood.energy < 0.4) return 0;
     return 0.52;
@@ -680,6 +681,10 @@ export const dog: PetSpeciesDefinition = definePet({
       pokeCursor: ['拱!', '嗅嗅'],
       fetch: ['交货!', '掉落!'],
     }),
+  },
+  // An activity the dog enters from its interaction hooks: how the core should treat it and what it looks like
+  activities: {
+    'fetch-prop': { tags: ['play', 'moving'], visual: () => ({ pose: 'walk1' }) },
   },
   behaviors: {
     // Dogs don't do the cat phantom-bug stare; they chase their own nub tail instead!

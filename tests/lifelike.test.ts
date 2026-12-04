@@ -6,7 +6,7 @@ import {
   rememberActivity,
   scoreBehaviors,
 } from '../src/core/behavior-selector';
-import { resolveTailIntent } from '../src/core/body-language';
+import { expressTail } from '../src/core/body-language';
 import { PetBrain } from '../src/core/brain';
 import { circadianActivity, DriveSystem } from '../src/core/drives';
 import { ParticleSystem } from '../src/core/particle-system';
@@ -14,11 +14,13 @@ import { PetPhysics, strideLength } from '../src/core/physics';
 import { PropManager } from '../src/core/prop-manager';
 import { builtinProps } from '../src/props/builtins';
 import { registerProp } from '../src/props/registry';
+import { SoundEngine } from '../src/core/sound';
+import { NEUTRAL_SPINE, SpineRig } from '../src/render/spine-rig';
 import { NEUTRAL_TAIL, TailRig } from '../src/render/tail-rig';
 import { catSpecies } from '../src/species/cat';
 import { catSkins } from '../src/species/cat-skins';
-import { registerPet } from '../src/species/registry';
-import type { PetMoodState, PetPose, WorldLayout } from '../src/types';
+import { definePet, registerPet } from '../src/species/registry';
+import type { PetMoodState, PetPose, SpineIntent, WorldLayout } from '../src/types';
 
 const shelf = { id: 'p1', label: '搁板', element: null, y: 200, left: 180, right: 980, isViewportFloor: false };
 const floor = { id: '__floor__', label: '屏幕底部', element: null, y: 720, left: 64, right: 1216, isViewportFloor: true };
@@ -105,8 +107,9 @@ describe('Procedural tail rig', () => {
     expect(rig.tailAnchors.sit!.shape).toBe('low');
     expect(rig.tailAnchors.held2!.shape).toBe('droop');
     // Color ramp keeps the tuxedo's white tail tip
-    expect(rig.tail.ramp[rig.tail.ramp.length - 1]).toBe('c');
-    expect(rig.tail.ramp[0]).toBe('l');
+    const ramp = rig.tail!.ramp;
+    expect(ramp[ramp.length - 1]).toBe('c');
+    expect(ramp[0]).toBe('l');
   });
 
   function settle(rig: TailRig, shape: 'up' | 'low' | 'sway', intent = NEUTRAL_TAIL, seconds = 2) {
@@ -598,6 +601,8 @@ describe('Senses, eyes and body language', () => {
   });
 
   it('maps moods onto tail body language', () => {
+    // Tail semantics are the species' own (see species/feline.ts); the core only supplies the physics baseline
+    const resolveTailIntent = (input: Parameters<typeof expressTail>[1]) => expressTail(catSpecies, input);
     const base = { mode: 'ground' as const, irritation: 0, groundSpeed: 0, elapsedMs: 2000, dreaming: false, focused: false };
     const hunting = resolveTailIntent({ ...base, activity: 'crouch-prop', mood: mood() });
     expect(hunting.twitch).toBe(1);
@@ -656,5 +661,323 @@ describe('Senses, eyes and body language', () => {
       if (sleeper.brain.resolveVisual(night.t).tail.twitch === 1) twitched = true;
     }
     expect(twitched).toBe(true);
+  });
+});
+
+describe('Procedural back (spine rig)', () => {
+  const strip = () => {
+    const s = catSkins.tuxedo.rig!.spines!.stand!;
+    return { x: s.x, top: s.top, canLower: s.canLower };
+  };
+  const rest: SpineIntent = { ...NEUTRAL_SPINE, breathAmp: 0 };
+
+  it('finds the exposed back contour of each posture and the ear tips to flick', () => {
+    const rig = catSkins.tuxedo.rig!;
+    const stand = rig.spines!.stand!;
+    // Standing: a flat run behind the head, rounding off at the rump
+    expect(stand.x).toBe(15);
+    expect(stand.top.slice(0, 9)).toEqual(new Array(9).fill(8));
+    expect(stand.top[stand.top.length - 1]).toBeGreaterThan(8);
+    expect(stand.edge.every(token => token === 'o')).toBe(true);
+    // Sitting: the back slopes down toward the tail
+    const sit = rig.spines!.sit!.top;
+    expect(sit[sit.length - 1]).toBeGreaterThan(sit[0]);
+    for (const pose of ['loaf', 'sleep', 'walk3', 'run2', 'crouch'] as PetPose[]) {
+      expect(rig.spines![pose], `spine for ${pose}`).toBeDefined();
+    }
+    // Poses with their own body art keep it untouched
+    expect(rig.spines!.curl1).toBeUndefined();
+    expect(rig.spines!.stretch).toBeUndefined();
+
+    const ears = rig.ears!.sit!;
+    expect(ears.front.length).toBe(2);
+    expect(ears.back.length).toBe(2);
+    // Heads whose ears are already perked or flattened are left alone
+    expect(rig.ears!.alert).toBeUndefined();
+    expect(rig.ears!.angry).toBeUndefined();
+  });
+
+  it('breathes: the ribcage swells by a pixel on the inhale and settles on the exhale', () => {
+    const rig = new SpineRig();
+    const shape = strip();
+    const intent: SpineIntent = { ...NEUTRAL_SPINE, breathHz: 0.5, breathAmp: 1 };
+    let sawSwell = false;
+    let sawFlat = false;
+    let rumpMoved = false;
+    for (let t = 0; t < 4; t += 1 / 60) {
+      rig.step(1 / 60, intent);
+      const { offsets } = rig.warp(shape);
+      if (offsets[1] === 1) sawSwell = true;
+      if (offsets.every(o => o === 0)) sawFlat = true;
+      if (offsets[offsets.length - 1] !== 0) rumpMoved = true;
+    }
+    expect(sawSwell).toBe(true);
+    expect(sawFlat).toBe(true);
+    // Breathing lifts the chest, not the hips
+    expect(rumpMoved).toBe(false);
+  });
+
+  it('never tears the outline, whatever the body is doing', () => {
+    const rig = new SpineRig();
+    for (const pose of ['stand', 'sit', 'loaf', 'sleep', 'angry'] as PetPose[]) {
+      const s = catSkins.tuxedo.rig!.spines![pose]!;
+      for (let i = 0; i < 600; i++) {
+        rig.step(1 / 60, {
+          breathHz: 0.3 + Math.random() * 2,
+          breathAmp: Math.random() * 1.2,
+          gait: Math.random(),
+          gallop: Math.random() < 0.5 ? 1 : 0,
+          phase: Math.random(),
+          arch: Math.random() * 3 - 1,
+          touchX: Math.random() < 0.5 ? 10 + Math.random() * 20 : null,
+        }, (Math.random() - 0.5) * 300);
+        const { offsets } = rig.warp(s);
+        for (let c = 0; c < offsets.length; c++) {
+          expect(offsets[c]).toBeLessThanOrEqual(2);
+          expect(offsets[c]).toBeGreaterThanOrEqual(s.canLower[c] ? -1 : 0);
+          if (c > 0) {
+            const here = s.top[c] - offsets[c];
+            const before = s.top[c - 1] - offsets[c - 1];
+            expect(Math.abs(here - before)).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    }
+  });
+
+  it('gives on landing and springs back, arches when frightened, and rises to meet a hand', () => {
+    const shape = strip();
+    const mid = Math.floor(shape.top.length / 2);
+
+    // Landing jolt: dip, then overshoot upward, then settle flat
+    const landing = new SpineRig();
+    landing.step(1 / 60, rest, -130);
+    const seen = new Set<number>();
+    for (let t = 0; t < 1.2; t += 1 / 60) {
+      landing.step(1 / 60, rest);
+      seen.add(landing.warp(shape).offsets[mid]);
+    }
+    expect(seen.has(-1)).toBe(true);
+    expect(landing.warp(shape).offsets.every(o => o === 0)).toBe(true);
+
+    const scared = new SpineRig();
+    for (let t = 0; t < 0.6; t += 1 / 60) scared.step(1 / 60, { ...rest, arch: 1.6 });
+    const arched = scared.warp(shape).offsets;
+    expect(arched[mid]).toBe(2);
+    expect(arched[0]).toBeLessThan(arched[mid]);
+
+    // A hand over the rump lifts the rump, not the shoulders
+    const petted = new SpineRig();
+    const rumpX = shape.x + shape.top.length - 3;
+    for (let t = 0; t < 0.6; t += 1 / 60) petted.step(1 / 60, { ...rest, touchX: rumpX });
+    const lifted = petted.warp(shape).offsets;
+    expect(lifted[shape.top.length - 3]).toBe(1);
+    expect(lifted[0]).toBe(0);
+    for (let t = 0; t < 1.5; t += 1 / 60) petted.step(1 / 60, rest);
+    expect(petted.warp(shape).offsets.every(o => o === 0)).toBe(true);
+  });
+
+  it('tells the back what the body is doing', () => {
+    const rig = createRig({ quiet: true });
+    const now = { t: 1000 };
+    rig.brain.enter('sleep', 60_000, now.t, { force: true });
+    advance(rig, layout, 300, now);
+    const asleep = rig.brain.resolveVisual(now.t).spine;
+    expect(asleep.breathHz).toBeLessThan(0.3);
+    expect(asleep.breathAmp).toBe(1);
+
+    rig.brain.enter('startle', 600, now.t, { force: true });
+    expect(rig.brain.resolveVisual(now.t).spine.arch).toBeGreaterThan(1);
+
+    rig.brain.enter('rest', 60_000, now.t, { force: true });
+    rig.brain.onStroke(22, now.t);
+    const stroked = rig.brain.resolveVisual(now.t);
+    expect(stroked.spine.touchX).toBe(22);
+    // ...and a hand near the rump sends the tail up
+    expect(stroked.tail.shape).toBe('mid');
+    // The hand left a while ago: nothing to lean into
+    expect(rig.brain.resolveVisual(now.t + 1000).spine.touchX).toBeNull();
+
+    expect(rig.brain.triggerBehavior('wander', layout, now.t)).toBe(true);
+    advance(rig, layout, 500, now);
+    const walking = rig.brain.resolveVisual(now.t).spine;
+    expect(walking.gait).toBeGreaterThan(0.5);
+    expect(walking.gallop).toBe(0);
+    expect(walking.breathAmp).toBe(0);
+  });
+});
+
+describe('Gaits, ears and petting posture', () => {
+  it('breaks into a 4-beat gallop at sprint speed (only for species that define one)', () => {
+    const rig = createRig({ quiet: true });
+    const now = { t: 1000 };
+    expect(rig.brain.triggerBehavior('zoomies', layout, now.t)).toBe(true);
+    const poses = new Set<string>();
+    let galloped = false;
+    for (let i = 0; i < 120; i++) {
+      advance(rig, layout, 1000 / 60, now);
+      const visual = rig.brain.resolveVisual(now.t);
+      poses.add(visual.pose);
+      if (visual.spine.gallop === 1) galloped = true;
+    }
+    for (const pose of ['run1', 'run2', 'run3', 'run4']) expect(poses.has(pose), pose).toBe(true);
+    expect(galloped).toBe(true);
+
+    // Same sprint without a gallop speed: stays on the walk cycle
+    const trotter = definePet({
+      ...catSpecies,
+      id: 'trotter',
+      personality: { ...catSpecies.personality, gallopSpeed: undefined },
+    });
+    const physics = new PetPhysics();
+    const brain = new PetBrain(trotter, physics, new PropManager({ enabled: false }), new ParticleSystem(), {
+      decisionInterval: [1e9, 1e9],
+    });
+    physics.perch(shelf, 600);
+    const slow = { physics, brain, particles: new ParticleSystem(), props: new PropManager({ enabled: false }) };
+    const clock = { t: 1000 };
+    expect(brain.triggerBehavior('zoomies', layout, clock.t)).toBe(true);
+    const trotPoses = new Set<string>();
+    for (let i = 0; i < 120; i++) {
+      advance(slow, layout, 1000 / 60, clock);
+      trotPoses.add(brain.resolveVisual(clock.t).pose);
+    }
+    expect([...trotPoses].some(pose => pose.startsWith('run'))).toBe(false);
+    expect(trotPoses.has('walk3')).toBe(true);
+  });
+
+  it('flicks its ears by itself, and toward a noise', () => {
+    const rig = createRig({ quiet: true });
+    const now = { t: 1000 };
+    rig.brain.enter('sit', 120_000, now.t, { force: true });
+    let flickFrames = 0;
+    const sides = new Set<string>();
+    for (let i = 0; i < 60 * 40; i++) {
+      advance(rig, layout, 1000 / 60, now);
+      const ears = rig.brain.resolveVisual(now.t).ears;
+      if (ears) {
+        flickFrames++;
+        sides.add(ears);
+      }
+    }
+    // Brief and occasional: a handful of ~0.15s flicks in 40s, not a constant twitch
+    expect(flickFrames).toBeGreaterThan(8);
+    expect(flickFrames).toBeLessThan(60 * 40 * 0.15);
+    expect(sides.size).toBeGreaterThanOrEqual(1);
+
+    // A noise behind it (cat faces left, sound comes from the right) turns the rear ear at once
+    advance(rig, layout, 400, now);
+    rig.physics.facing = -1;
+    rig.brain.onNoise(rig.physics.x + 200, now.t);
+    expect(rig.brain.resolveVisual(now.t + 16).ears).toBe('back');
+    rig.brain.onNoise(rig.physics.x - 200, now.t);
+    expect(rig.brain.resolveVisual(now.t + 16).ears).toBe('front');
+  });
+
+  it('keeps loafing with its eyes shut when petted, instead of springing to its feet', () => {
+    const rig = createRig({ quiet: true });
+    const now = { t: 1000 };
+    rig.brain.enter('rest', 120_000, now.t, { force: true });
+    for (let i = 0; i < 16; i++) {
+      rig.brain.onHoverMove(700 + (i % 2) * 20, now.t, layout);
+      now.t += 45;
+    }
+    expect(rig.brain.activity).toBe('purr');
+    const visual = rig.brain.resolveVisual(now.t);
+    expect(visual.pose).toBe('loaf');
+    expect(visual.lid).toBeGreaterThan(0.86);
+    expect(rig.brain.purrLevel).toBe(1);
+    advance(rig, layout, 2500, now);
+    expect(rig.brain.purrLevel).toBe(0);
+  });
+});
+
+describe('Bond economy (affection hearts)', () => {
+  const pet = (rig: ReturnType<typeof createRig>, now: { t: number }) => {
+    for (let i = 0; i < 16; i++) {
+      rig.brain.onHoverMove(700 + (i % 2) * 20, now.t, layout);
+      now.t += 45;
+    }
+  };
+
+  it('rewards petting far more when the cat actually wants company', () => {
+    const gain = (social: number) => {
+      const rig = createRig({ quiet: true });
+      const now = { t: 1000 };
+      rig.brain.step(1 / 60, now.t, layout);
+      rig.brain.mood.social = social;
+      const before = rig.brain.mood.affection;
+      pet(rig, now);
+      expect(rig.brain.activity).toBe('purr');
+      return rig.brain.mood.affection - before;
+    };
+    const wanted = gain(0.9);
+    const indifferent = gain(0.05);
+    expect(wanted).toBeGreaterThan(indifferent * 3);
+    // One good petting is a nudge, not a heart
+    expect(wanted).toBeGreaterThan(0.01);
+    expect(wanted).toBeLessThan(0.08);
+  });
+
+  it('gives diminishing returns, then gets overstimulated and swats if you keep going', () => {
+    const rig = createRig({ quiet: true });
+    const now = { t: 1000 };
+    rig.brain.mood.social = 0.5;
+    const start = rig.brain.mood.affection;
+    const gains: number[] = [];
+    let sulked = false;
+    for (let round = 0; round < 12 && !sulked; round++) {
+      const before = rig.brain.mood.affection;
+      pet(rig, now);
+      gains.push(rig.brain.mood.affection - before);
+      advance(rig, layout, 2300, now);
+      if (rig.brain.activity === 'sulk') sulked = true;
+    }
+    expect(gains[1]).toBeLessThan(gains[0] * 0.6);
+    expect(sulked).toBe(true);
+    // A whole minute of button-mashing barely moves the needle (and the swat costs a little)
+    expect(rig.brain.mood.affection - start).toBeLessThan(0.07);
+  });
+
+  it('values a meal by how hungry it was, and can be slowed down or switched off', () => {
+    const feed = (hunger: number, bondRate?: number) => {
+      const physics = new PetPhysics();
+      const particles = new ParticleSystem();
+      const props = new PropManager({ enabled: false });
+      const brain = new PetBrain(catSpecies, physics, props, particles, { decisionInterval: [1e9, 1e9], bondRate });
+      physics.perch(shelf, 600);
+      const rig = { physics, particles, props, brain };
+      const now = { t: 1000 };
+      brain.mood.hunger = hunger;
+      const before = brain.mood.affection;
+      const fish = props.spawn(layout, 'fish', physics.x - 60)!;
+      fish.phase = 'grounded';
+      fish.surfaceId = shelf.id;
+      fish.y = shelf.y;
+      advance(rig, layout, 5000, now);
+      expect(fish.phase).toBe('consumed');
+      return brain.mood.affection - before;
+    };
+    const starving = feed(0.95);
+    const stuffed = feed(0.05);
+    expect(starving).toBeGreaterThan(stuffed * 2.5);
+    expect(feed(0.95, 2)).toBeGreaterThan(starving * 1.6);
+    expect(feed(0.95, 0)).toBe(0);
+  });
+});
+
+describe('Sound engine', () => {
+  it('is a safe no-op without Web Audio (SSR / tests) and when disabled', () => {
+    const silent = new SoundEngine(false);
+    expect(() => silent.play('meow')).not.toThrow();
+    const headless = new SoundEngine(true, 0.5);
+    expect(() => {
+      headless.play('meow', 1.2);
+      headless.play('purr');
+      headless.setPurr(1);
+      headless.setPurr(0);
+      headless.configure(false);
+      headless.destroy();
+    }).not.toThrow();
   });
 });

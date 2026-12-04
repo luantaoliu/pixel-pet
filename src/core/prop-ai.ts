@@ -3,7 +3,8 @@ import type {
   BehaviorContext,
   DriveName,
   PetActivity,
-  PetEmotes,
+  PetBodyMetrics,
+  PetEmoteKey,
   PetMoodState,
   PetSpeciesDefinition,
   PlatformSurface,
@@ -23,6 +24,8 @@ export interface PropAIHost {
   readonly activity: PetActivity;
   readonly slotStartedAt: number;
   readonly slotUntil: number;
+  /** Body proportions of the species (reach, head height, bubble height). */
+  readonly metrics: PetBodyMetrics;
   /** Homeostatic needs: eating relieves hunger, a good hunt relieves boredom, etc. */
   readonly drives: {
     relieve: (name: DriveName, amount: number) => void;
@@ -34,8 +37,9 @@ export interface PropAIHost {
   enter: (activity: PetActivity, durationMs: number, now: number, opts?: ActivityTransitionOptions) => boolean;
   scheduleJump: (surface: PlatformSurface, targetX: number, now: number, pounce: boolean) => void;
   buildContext: (dt: number, now: number, layout: WorldLayout) => BehaviorContext;
-  emitSpeciesEmote: (key: keyof PetEmotes, color: string) => void;
-  adjustAffection: (delta: number) => void;
+  emitSpeciesEmote: (key: PetEmoteKey, color: string) => void;
+  /** Rewards the bond in proportion to how much a need (level 0..1) was actually met. */
+  bond: (base: number, need?: DriveName, needLevel?: number) => void;
   playSound: (name: SoundEffectName, intensity?: number) => void;
 }
 
@@ -54,6 +58,12 @@ export class PropAI {
   private attackExecuted = false;
   private nextEatBiteAt = 0;
   private pushDir: -1 | 1 = 1;
+  /** How bored the pet was when it took up the current prop (decides how much a good game is worth). */
+  private playNeed = 0.4;
+  /** Toys and treats that simply fell from the sky bond far less than ones the user gave or waved. */
+  private static giftFactor(prop: ActiveProp | undefined): number {
+    return prop?.fromUser ? 1 : 0.25;
+  }
   private curlIgnoredPropUids = new Set<number>();
   private curlDragIgnoreUntil = 0;
 
@@ -80,8 +90,9 @@ export class PropAI {
     this.physics.hop.impulse(-250);
     this.physics.squash.impulse(2.4);
     host.playSound('boing', 1.0);
-    host.adjustAffection(0.08);
-    this.particles.emitEmote(this.physics.x, this.physics.y - 68, '吓你!', '#e8645a');
+    // Popped out by the user's own poke: always a shared game
+    host.bond(0.08, 'boredom', this.playNeed);
+    this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY + 2), '吓你!', '#e8645a');
     host.enter('boing', 620, now, { locked: true, priority: 3, force: true });
     return true;
   }
@@ -94,7 +105,7 @@ export class PropAI {
 
   /** Checks if a falling prop bonked the pet directly on the head; returns true if handled. */
   checkHeadBonk(host: PropAIHost, now: number, layout: WorldLayout): boolean {
-    const bonkedProp = this.props.findHeadBonk(this.physics.x, this.physics.y);
+    const bonkedProp = this.props.findHeadBonk(this.physics.x, this.physics.y, host.metrics.head.y + 6, host.metrics.reach - 2);
     if (!bonkedProp || host.isOnCooldown('bonk', now)) return false;
 
     host.setCooldown('bonk', 1400, now);
@@ -140,7 +151,7 @@ export class PropAI {
       if (host.activity === 'sulk' && !treat) continue;
       if (prop.pushedOffEdge) continue;
       const dx = prop.x - this.physics.x;
-      const dy = prop.y - (this.physics.y - 36);
+      const dy = prop.y - (this.physics.y - (host.metrics.head.y - 4));
       const proximity = 1 / (1 + Math.hypot(dx, dy) / 650);
       // A hungry pet wants the treat more; a bored one can't resist a toy (a played-out one can)
       let score = treat
@@ -218,7 +229,7 @@ export class PropAI {
         if (Math.random() >= 0.55) {
           this.curlDragIgnoreUntil = now + 3600;
           this.physics.squash.impulse(0.35);
-          this.particles.emitEmote(this.physics.x, this.physics.y - 54, '呼…', '#7b8c82');
+          this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 12), '呼…', '#7b8c82');
           return false;
         }
       } else {
@@ -226,7 +237,7 @@ export class PropAI {
         if (Math.random() >= wakeChance) {
           this.curlIgnoredPropUids.add(targetProp.uid);
           this.physics.squash.impulse(0.3);
-          this.particles.emitEmote(this.physics.x, this.physics.y - 54, '呼…', '#7b8c82');
+          this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 12), '呼…', '#7b8c82');
           return false;
         }
       }
@@ -265,6 +276,7 @@ export class PropAI {
     // Newly noticed prop
     if (this.activePropUid !== prop.uid) {
       this.activePropUid = prop.uid;
+      this.playNeed = host.mood.boredom;
       this.approach = this.pickApproach(host, prop);
       this.pounceDone = false;
       this.physics.facing = prop.x >= this.physics.x ? 1 : -1;
@@ -274,7 +286,7 @@ export class PropAI {
         host.drives.excite(0.35);
         this.particles.emitEmote(
           this.physics.x,
-          this.physics.y - 66,
+          this.physics.y - host.metrics.emoteY,
           prop.def.kind === 'treat' ? '♥!' : this.approach === 'bipedal' ? '冲!' : '!',
           prop.def.accentColor
         );
@@ -293,11 +305,11 @@ export class PropAI {
       const dx = prop.x - this.physics.x;
       if (Math.abs(dx) > 10) this.physics.facing = dx > 0 ? 1 : -1;
       const stillMs = now - (prop.dragMotion?.at ?? prop.createdAt);
-      const height = Math.abs(prop.y - (this.physics.y - 36));
+      const height = Math.abs(prop.y - (this.physics.y - (host.metrics.head.y - 4)));
       const reachable = height < 110 && prop.x >= currentSurface.left - 36 && prop.x <= currentSurface.right + 36;
       let next: PetActivity = 'idle-stand';
       if (reachable && stillMs < 950) {
-        next = Math.abs(dx) > 36 ? 'chase-prop' : 'crouch-prop';
+        next = Math.abs(dx) > host.metrics.reach ? 'chase-prop' : 'crouch-prop';
       }
       if (host.activity !== next) host.enter(next, Infinity, now, { priority: 2, force: true });
       if (next === 'chase-prop') {
@@ -374,7 +386,7 @@ export class PropAI {
         this.particles.emitSlash(prop.x, prop.y - 18, swatDir);
         host.emitSpeciesEmote('swat', prop.def.accentColor);
         host.drives.relieve('boredom', 0.25);
-        host.adjustAffection(0.06);
+        host.bond(0.06 * PropAI.giftFactor(prop), 'boredom', this.playNeed);
       }
       if (now >= host.slotUntil) {
         this.activePropUid = null;
@@ -405,8 +417,8 @@ export class PropAI {
         this.physics.hop.impulse(-180);
         this.physics.squash.impulse(1.8);
         host.playSound('boing', 0.8);
-        host.adjustAffection(0.08);
-        this.particles.emitEmote(this.physics.x, this.physics.y - 64, '舒服~', '#e07569');
+        host.bond(0.08 * PropAI.giftFactor(prop), 'boredom', this.playNeed);
+        this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 2), '舒服~', '#e07569');
         host.enter('happy-spin', 680, now, { priority: 2, force: true });
       }
       return;
@@ -427,7 +439,7 @@ export class PropAI {
         if (currentSurface.isViewportFloor && prop.bats >= 3) {
           this.particles.emitCrumbs(prop.x, prop.y - 10, '#6ec4eb');
           this.particles.emitCrumbs(prop.x, prop.y - 10, '#fffdf8');
-          this.particles.emitEmote(this.physics.x, this.physics.y - 64, '哗啦!', '#58a8d8');
+          this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 2), '哗啦!', '#58a8d8');
           this.props.consume(prop);
           this.activePropUid = null;
           host.enter('sit', 2400, now, { priority: 1, force: true });
@@ -436,8 +448,8 @@ export class PropAI {
       }
       if (prop.pushedOffEdge) {
         this.activePropUid = null;
-        this.particles.emitEmote(this.physics.x, this.physics.y - 64, '不关我事', '#6b7a72');
-        host.adjustAffection(0.04);
+        this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 2), '不关我事', '#6b7a72');
+        host.bond(0.04 * PropAI.giftFactor(prop), 'boredom', this.playNeed);
         host.enter('sit', 2600, now, { priority: 1, force: true });
         return;
       }
@@ -458,14 +470,14 @@ export class PropAI {
         const done = this.props.takeBite(prop);
         if (done) {
           this.activePropUid = null;
-          host.adjustAffection(0.16);
+          host.bond(0.16 * PropAI.giftFactor(prop), 'hunger');
           host.mood.energy = clamp(host.mood.energy + 0.15, 0, 1);
           host.drives.relieve('hunger', 0.55);
           host.drives.raise('grooming', 0.3);
           host.emitSpeciesEmote('eat', '#e07569');
           host.enter('purr', 1800, now, { priority: 2, force: true });
         } else if (prop.bitesLeft === 2) {
-          this.particles.emitEmote(this.physics.x, this.physics.y - 60, '嚼嚼', '#d69049');
+          this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 6), '嚼嚼', '#d69049');
         }
       }
       return;
@@ -497,19 +509,20 @@ export class PropAI {
     // Same-surface pursuit: walk, sprint, bipedal dash, or short athletic pounce!
     const dx = prop.x - this.physics.x;
     const absDx = Math.abs(dx);
-    const strikeDist =
-      prop.def.kind === 'shelter' ? 28 : prop.def.kind === 'treat' ? 36 : 44;
+    // How close it has to get depends on how far the species can reach
+    const reach = host.metrics.reach;
+    const strikeDist = prop.def.kind === 'shelter' ? reach - 8 : prop.def.kind === 'treat' ? reach : reach + 8;
 
     if (
       prop.def.kind === 'toy' &&
       this.approach === 'pounce' &&
       !this.pounceDone &&
-      absDx > 68 &&
-      absDx < 148
+      absDx > reach + 32 &&
+      absDx < reach + 112
     ) {
       this.pounceDone = true;
-      const landX = clamp(prop.x - Math.sign(dx) * 32, currentSurface.left, currentSurface.right);
-      this.particles.emitEmote(this.physics.x, this.physics.y - 64, '扑!', prop.def.accentColor);
+      const landX = clamp(prop.x - Math.sign(dx) * (reach - 4), currentSurface.left, currentSurface.right);
+      this.particles.emitEmote(this.physics.x, this.physics.y - (host.metrics.emoteY - 2), '扑!', prop.def.accentColor);
       host.scheduleJump(currentSurface, landX, now, true);
       return;
     }
@@ -540,7 +553,7 @@ export class PropAI {
       this.attackExecuted = false;
       this.particles.emitEmote(
         this.physics.x,
-        this.physics.y - 64,
+        this.physics.y - (host.metrics.emoteY - 2),
         prop.bats === 0 ? '盯…' : '再推一点…',
         '#58a8d8'
       );
@@ -581,6 +594,8 @@ export class PropAI {
     }
 
     if (prop.def.kind === 'shelter') {
+      // Wait beside a box that is still tumbling in: only a settled one is a place to hide
+      if (prop.phase !== 'grounded') return;
       this.shelterPropUid = prop.uid;
       this.physics.x = prop.x;
       this.physics.y = prop.y;

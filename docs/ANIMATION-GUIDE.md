@@ -62,15 +62,28 @@
 ### 7. 尾巴与眼睛是程序化的「第二层」动画
 - 姿势帧里的尾巴造型（`up` / `mid` / `sway` / `curl` / `low` / `puff` / 下垂）不再直接显示，而是作为**程序化尾巴的目标造型**：`quadruped-kit` 会为每个姿势额外产出「无尾身体帧 + 尾根锚点」，由 `TailRig`（8 段角弹簧链）在造型之间缓动，并叠加身体运动带来的拖尾/甩动。
 - 因此**切换只差尾巴的姿势（如 `sit` → `sitSway`）会得到平滑的抬尾过渡**；写新姿势时照常摆放尾巴图层即可，无需额外标注。
-- 情绪肢体语言集中在 `core/body-language.ts`（放松慢摆 / 专注抖尾尖 / 烦躁甩尾 / 开心颤抖 / 受惊炸毛 / 睡着松弛）；单个行为可在 `resolveVisual` 返回 `tail: { shape, sway, twitch, lash, quiver, puff, limp }` 覆盖。
+- 肢体语言分两层：`core/body-language.ts` 只有**与物种无关的物理基线**（被拎起下垂、睡着松弛、行走时反摆）；尾巴和脊背的**含义属于物种**，通过物种定义的 `bodyLanguage` 接入——猫的在 `species/feline.ts`（放松慢摆 / 专注抖尾尖 / 烦躁甩尾 / 开心颤抖 / 受惊炸毛弓背 / 摸屁股竖尾巴）。单个行为可在 `resolveVisual` 返回 `tail: { shape, sway, twitch, lash, quiver, puff, limp }` 覆盖。
 - 睁眼姿势的眨眼、慢眨眼、半眯、瞳孔缩放、视线偏移全部在渲染层完成（`EyeState`），**不要再为眨眼切换到 `blink` 姿势**；闭眼线颜色取自头部 `blink` 帧。
-- 走路帧由**位移**驱动（`physics.stridePhase`）：行为里返回任意 `walkN` 即可，大脑会换成与脚步对应的帧，原地被挡住时自动显示 `stand`。
+- 走路帧由**位移**驱动（`physics.stridePhase`）：行为里返回任意 `walkN` 即可，大脑会换成与脚步对应的帧，原地被挡住时自动显示 `stand`；速度超过物种的 `personality.gallopSpeed` 时自动换成 4 拍奔跑帧 `run1`~`run4`（腾空 → 前爪落地 → 收拢 → 蹬出）。
+- **后背也是程序化的**：`rig-recorder`（被 `quadruped-kit` 使用，其他素材套件也可直接用）会找出每个姿势里「没有被头、爪遮住的躯干上沿」（`SpineStrip`），`SpineRig` 让这段轮廓逐列上下 1~2 像素：呼吸、步态起伏、奔跑收拢时弓背、落地缓冲、被抚摸时拱向手。相邻列高度差永远 ≤ 1 像素（轮廓不会破口）。新姿势只要沿用 `bodies.stand/loaf/sit/sleep/angry` 作为躯干图层就自动获得，行为可在 `resolveVisual` 返回 `spine: { arch, breathAmp, … }` 覆盖。
+- **耳尖抖动**同理：头部图层若是耳朵自然竖立的那几种（`open/blink/happy/dozy/sleep`），套件会生成把单侧耳尖外撇 1 像素的补丁，由大脑随机或朝向声音触发，无需新增姿势帧。
 
 ---
 
 ## 二、架构扩展原则（写新宠物 / 新动作必读）
 
-1. **通用姿势放 `quadruped-kit`**：四足通用新姿势全部在 `src/render/quadruped-kit.ts` 拼装，并声明在 `ExtendedPetPose` 与 `EXTENDED_POSE_FALLBACK` 中。这样所有皮肤自动生效，非四足宠物未实现时也会安全回退。
-2. **通用行为放 `builtins.ts`**：通过 `ctx.species.temperament`（高冷、混乱、贪玩、懒惰、傲娇）自动分化权重与表现，**禁止在 `brain.ts` 里写 `if (species.id === 'cat')` 硬编码**。
-3. **物种独有动作放 `species/*.ts` 的 `behaviors.extra`**：例如猫的踩奶（`knead`）、舔毛（`groom`）、蹭蹭（`head-bunt`）放 `cat.ts`，狗的追尾巴（`tail-chase`）放 `dog.ts`。
-4. **行为要说明「为什么做」**：用 `relieves` 声明它满足哪项需求、`tempo` 声明它偏活跃还是偏休息、`leadsTo` / `ETHOGRAM` 声明自然的先后衔接、`refractoryMs` 声明多久不想重复；选择逻辑在 `core/behavior-selector.ts`，需求模型在 `core/drives.ts`，**不要在行为的 `weight` 里重复实现这些通用因素**。
+1. **核心不认识任何具体动物**。`src/core/` 里不允许出现某个物种才有的动作名、叫声或肢体语言，也**禁止写 `if (species.id === 'cat')`**。核心只通过两样东西了解一个物种：物种定义上的契约字段（由 `core/species-traits.ts` 统一读取并补默认值），以及动作的**分类标签**（`ActivityTag`，内置动作的分类集中在 `core/activities.ts` 一张表里）。需要判断「在不在玩 / 是不是睡着 / 要不要目视前方」时查标签，不要查名字。
+2. **通用姿势放素材套件**：四足通用新姿势在 `src/render/quadruped-kit.ts` 拼装，并声明在 `ExtendedPetPose` 与 `POSE_FALLBACK` 中（每条回退链都以 `stand` 结尾，所以只画了 `stand` 的新物种也能跑）。物种自己的姿势名不用登记，给出帧即可；需要时在物种的 `poses` 里声明姿态（趴 / 坐 / 站）和回退。
+3. **通用行为放 `builtins.ts`**：通过 `ctx.species.temperament`（高冷、混乱、贪玩、懒惰、傲娇）自动分化权重与表现；与睡眠有关的时间判断用 `ctx.bodyClock`（物种自己的作息时钟），不要直接用 `ctx.hour`。
+4. **物种独有的东西全部放 `species/*.ts`**：
+   - 专属动作放 `behaviors.extra`，并用 `tags` 声明它的类别（猫的 `knead` / `groom` / `head-bunt` 在 `cat.ts`，狗的 `tail-chase` 在 `dog.ts`）；从交互钩子里直接进入、没有行为插件的动作（狗的 `fetch-prop`）放物种的 `activities`，同样声明 `tags` 和 `visual`。
+   - 肢体语言 `bodyLanguage`、叫声 `voice`、行为衔接 `ethogram`、作息 `rhythm`、需求速率 `needs`、体型 `metrics`、固定套路 `routines` 都是物种定义上的可选字段。猫科通用的部分在 `species/feline.ts`，可被其他猫科物种复用。
+   - 叫声是用 `SoundSynth` 积木（`tone` / `noise` / `voice`）写的配方；核心在特定时刻只播放**提示音**（`greet` / `hop` / `welcome` / `warn` / `dream`），由物种的 `voice` 决定用哪一声回应，不回应就是静音。
+5. **行为要说明「为什么做」**：用 `relieves` 声明它满足哪项需求、`tempo` 声明它偏活跃还是偏休息、`leadsTo`（单个行为）或物种的 `ethogram`（整张衔接表，叠加在 `DEFAULT_ETHOGRAM` 之上）声明自然的先后衔接、`refractoryMs` 声明多久不想重复；选择逻辑在 `core/behavior-selector.ts`，需求模型在 `core/drives.ts`，**不要在行为的 `weight` 里重复实现这些通用因素**。
+6. **大脑按职责拆分**，改哪类问题就去哪个文件：
+   - `core/brain.ts`：状态机本体（进入 / 结束一个动作、每帧调度、落地与相遇等世界事件、自主决策）。
+   - `core/interaction.ts`：用户的手（光标靠近、撸毛、点击、拎起放下）及即时反应。
+   - `core/senses.ts`：注意力、视线、眨眼、耳朵。
+   - `core/activity-visuals.ts`：内置动作各自长什么样（一张按名字查的表，没有中心 `switch`）。
+   - `core/bond.ts`：好感度经济。`core/prop-ai.ts`：道具。`core/drives.ts`：需求。`core/rhythm.ts`：作息曲线。
+7. **新物种从一帧开始**：先用 `definePet` 交一帧 `stand`，跑起来之后按 `auditSpecies(species).borrowed` 列出的「借用帧」逐步补画；契约字段缺省即用通用默认。完整示例见 README「新增一种动物」与 `tests/species-contract.test.ts`。

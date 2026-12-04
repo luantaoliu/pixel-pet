@@ -309,7 +309,7 @@ export const nodOffBehavior = defineBehavior({
   activity: 'nod-off',
   tempo: 'restful',
   weight(ctx) {
-    const isLateNight = ctx.hour !== null && (ctx.hour >= 23 || ctx.hour < 5);
+    const isLateNight = ctx.bodyClock !== null && (ctx.bodyClock >= 23 || ctx.bodyClock < 5);
     const tired = ctx.quietMs > 26000 || ctx.mood.energy < 0.35 || isLateNight;
     if (!tired) return 0;
     const sleepiness = clamp(1.5 - ctx.mood.energy * 1.1, 0.35, 1.2);
@@ -319,7 +319,7 @@ export const nodOffBehavior = defineBehavior({
     ctx.startActivity('nod-off', 5200, { priority: 1, force: true });
     ctx.state.firstBob = false;
     ctx.state.jerked = false;
-    ctx.state.isLateNight = ctx.hour !== null && (ctx.hour >= 23 || ctx.hour < 5);
+    ctx.state.isLateNight = ctx.bodyClock !== null && (ctx.bodyClock >= 23 || ctx.bodyClock < 5);
   },
   step(ctx, elapsed, duration) {
     const p = clamp(elapsed / Math.max(1, duration), 0, 1);
@@ -484,7 +484,7 @@ export const stretchBehavior = defineBehavior({
   activity: 'stretch',
   refractoryMs: 70_000,
   weight(ctx) {
-    const isMorning = ctx.hour !== null && ctx.hour >= 6 && ctx.hour <= 10;
+    const isMorning = ctx.bodyClock !== null && ctx.bodyClock >= 6 && ctx.bodyClock <= 10;
     return 0.35 + ctx.species.temperament.laziness * 0.3 + (isMorning ? 0.35 : 0);
   },
   enter(ctx) {
@@ -656,7 +656,7 @@ export const yawnBehavior = defineBehavior({
   tempo: 'restful',
   refractoryMs: 75_000,
   weight(ctx) {
-    const isSleepyHour = ctx.hour !== null && (ctx.hour >= 22 || ctx.hour <= 9);
+    const isSleepyHour = ctx.bodyClock !== null && (ctx.bodyClock >= 22 || ctx.bodyClock <= 9);
     return 0.28 + ctx.species.temperament.laziness * 0.35 + (isSleepyHour ? 0.22 : 0);
   },
   enter(ctx) {
@@ -676,6 +676,7 @@ export const yawnBehavior = defineBehavior({
       if (!ctx.state.peaked) {
         ctx.state.peaked = true;
         ctx.impulseSquash(0.6);
+        ctx.playSound('yawn');
         ctx.emitRawEmote('哈——欠', '#7b8c82');
       }
     } else if (p < 0.84) {
@@ -790,7 +791,7 @@ export const sneezeBehavior = defineBehavior({
       ctx.impulseSquash(-2.2);
       ctx.impulseHop(-165);
       ctx.emitDust(1.0);
-      ctx.playSound('startle', 0.75);
+      ctx.playSound('sneeze');
       ctx.emitRawEmote('阿嚏!', '#d96b43');
     } else if (elapsed >= 2600 && !ctx.state.recovered) {
       ctx.state.recovered = true;
@@ -821,7 +822,7 @@ export const curlBallBehavior = defineBehavior({
   tempo: 'restful',
   refractoryMs: 120_000,
   weight(ctx) {
-    const isCozyHour = ctx.hour !== null && (ctx.hour >= 20 || ctx.hour <= 8);
+    const isCozyHour = ctx.bodyClock !== null && (ctx.bodyClock >= 20 || ctx.bodyClock <= 8);
     // A multi-minute deep nap is for when it is actually tired, not right after waking up
     const sleepiness = clamp(1.6 - ctx.mood.energy * 1.3, 0.25, 1.2);
     return (0.24 + ctx.species.temperament.laziness * 0.45 + (isCozyHour ? 0.28 : 0)) * sleepiness;

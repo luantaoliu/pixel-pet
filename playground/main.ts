@@ -409,6 +409,14 @@ const ACTIVITY_LABELS: Record<string, string> = {
 };
 const ATTENTION_LABELS: Record<string, string> = { cursor: '盯着光标', prop: '盯着道具', peer: '看同伴', typing: '看你打字', point: '凝视' };
 const URGE_LABELS: Record<string, string> = { hunger: '饿了', boredom: '无聊', grooming: '想理毛', social: '想要陪伴', sleep: '困了' };
+// Relationship stage behind the hearts: earned slowly, by meeting needs at the right moment
+const BOND_STAGES: ReadonlyArray<readonly [number, string]> = [
+  [0.9, '家人'],
+  [0.7, '亲近'],
+  [0.5, '熟悉'],
+  [0.3, '认识'],
+  [0, '生疏'],
+];
 
 const mindNowEl = document.getElementById('mind-now')!;
 const mindWhyEl = document.getElementById('mind-why')!;
@@ -435,7 +443,9 @@ setInterval(() => {
     fill.classList.toggle('is-urgent', meter.key === 'energy' ? level < 0.42 : meter.key !== 'arousal' && level >= 0.6);
   }
   const attention = s.attention && s.attention !== 'none' ? ` · ${ATTENTION_LABELS[s.attention] ?? ''}` : '';
-  mindNowEl.textContent = `${ACTIVITY_LABELS[s.activity] ?? s.activity}${attention}`;
+  const stage = BOND_STAGES.find(([min]) => s.mood.affection >= min)![1];
+  mindNowEl.textContent = `${ACTIVITY_LABELS[s.activity] ?? s.activity}${attention} · 关系：${stage}`;
+  statusHeartsEl.title = `好感 ${Math.round(s.mood.affection * 100)}%（${stage}）：在它饿的时候喂、无聊的时候陪玩、想被摸的时候摸，才涨得快；反复刷同一种互动收益递减，撸过头还会被嫌弃`;
   const thought = s.thought;
   const thoughtKey = thought ? `${thought.chosenId}:${thought.candidates.map(c => c.id).join(',')}` : '';
   if (thoughtKey !== lastThoughtKey) {

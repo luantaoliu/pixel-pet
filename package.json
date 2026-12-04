@@ -1,6 +1,6 @@
 {
   "name": "pixel-pet",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Zero-dependency pixel-art desktop pet companion with spring physics, dynamic DOM platforms, timed prop drops, 8-bit sound, and multi-pet social encounters.",
   "author": "luantao <hslven@outlook.com>",
   "license": "MIT",

@@ -109,6 +109,8 @@ pet.setSkin('ragdoll');           // 切换毛色；setSound(true, 0.3) 开关�
 **身体（怎么动）**
 
 - **程序化尾巴**：尾巴是一条 8 段弹簧链，在手绘尾巴造型之间平滑过渡，并随身体运动产生拖尾与甩动；放松时慢摆、专注时只抖尾尖、被戳烦了大幅甩尾（发怒前的预警）、开心时竖直颤抖、受惊炸成瓶刷、被拎起时自然下垂。
+- **程序化脊背**：后背轮廓逐列做整像素起伏——呼吸时胸背鼓起、走路时肩与臀交替起落、落地时先塌后弹、受惊弓背，顺着它的背摸过去，背会跟着手拱起来，摸到屁股尾巴会竖起。
+- **奔跑与耳朵**：冲刺时切换为 4 拍奔跑步态（腾空 → 前爪落地 → 收拢弓背 → 后腿蹬出）；耳尖会自己抖，也会转向声音（道具落地、你打字、光标晃动）。
 - **眼睛**：视线二维平滑追踪；瞳孔在放松时是细缝、狩猎/受惊/夜间放大；眨眼、慢眨眼、犯困半眯都由程序化眼睑完成。
 - **步态**：起步加速、停步滑行，走路帧按**实际位移**推进（不再原地滑步），转身有翻面过渡。
 
@@ -125,6 +127,65 @@ attention;     // 当前在看什么：'cursor' | 'prop' | 'peer' | 'typing' | '
 >
 > 没有任何食物来源（未开启自动掉落、也从未喂过）时，饥饿不会涨到讨食线以上，小猫不会对着喂不了它的页面一直叫。
 
+**好感度（爱心）**不是刷出来的：一次互动值多少，取决于它当时有多需要——饿的时候喂、无聊的时候陪玩、想被摸的时候摸才涨得快；短时间重复同一种互动收益递减，已经满足了还一直摸会被嫌弃（先甩尾巴，再给你一爪子）；你亲手给的道具比自动掉落的更加分。认真照顾大约 15 分钟涨一颗心，用 `bondRate` 调节。
+
+**声音**全部实时合成、零素材：每一声喵叫的音高、长短、元音都重新随机（轻声短而高，急了又长又低）；呼噜是跟随状态的连续循环，被摸、踩奶、蹭你时自己响起和淡出；还有脚步、舔毛、哈欠、喷嚏、跳上平台时的 "brrp"、快被戳炸毛前的低吼。声音会按小猫在屏幕上的位置做左右声像，并经过限幅器避免多声叠加爆音。
+
+## 新增一种动物：物种契约
+
+核心不认识任何具体动物。猫之所以像猫，是因为 `cat.ts` 把「猫的知识」交给了核心；换一份知识，就是另一种动物。新物种**只要求一帧 `stand` 画面**，其余全部可选，缺什么就用通用默认：
+
+| 你提供 | 不提供时 |
+| --- | --- |
+| `frames`：姿势帧（只有 `stand` 必填，也可以用自己的姿势名） | 其他内置姿势沿回退链借用已有的帧，最终落到 `stand` |
+| `behaviors.extra` / `activities`：专属动作，用 `tags` 说明它属于哪一类 | 只有通用行为（闲逛、睡觉、伸懒腰、打哈欠、玩道具…） |
+| `voice`：叫声配方，以及用哪一声回应核心的提示音（`greet` / `hop` / `welcome` / `warn` / `dream`） | 只有落地、脚步、咀嚼等通用音效，不会发出猫叫 |
+| `bodyLanguage`：尾巴、脊背、瞳孔的含义，会不会呼噜、会不会慢眨眼 | 尾巴只遵循物理（被拎起下垂、睡着松弛），不呼噜 |
+| `rhythm`：`'crepuscular'`（晨昏）/ `'diurnal'`（昼行）/ `'nocturnal'`（夜行），或自定义曲线 | 晨昏活跃 |
+| `needs`：各项需求从 0 涨满要几分钟 | 饥饿 14 / 无聊 4 / 理毛 6 / 陪伴 7 |
+| `ethogram` / `routines`：做完什么之后爱做什么、睡醒先干嘛、出糗后怎么挽尊 | 通用衔接（睡醒 → 伸懒腰 / 打哈欠 等） |
+| `metrics`：头、爪的位置，气泡高度、影子宽度、够得着的距离 | 按画布尺寸等比推算 |
+| `gaits` / `poses`：自己的步态帧序列，自定义姿势的姿态与回退 | `walk1..6` / `run1..4` |
+
+```ts
+import { auditSpecies, createEmotes, defineBehavior, definePet } from 'pixel-pet';
+
+const wheelRun = defineBehavior({
+  id: 'wheel-run',
+  label: '跑轮',
+  activity: 'wheel-run',                     // 自己的动作名，核心不需要认识它
+  tags: ['play', 'exertion', 'sprint'],      // 只需说明它算玩耍（消无聊）、耗体力、跑完会喘
+  relieves: { boredom: 0.9 },
+  tempo: 'active',
+  weight: ctx => 0.4 + ctx.mood.boredom,
+  enter: ctx => ctx.startActivity('wheel-run', 4000, { force: true }),
+  resolveVisual: (_ctx, elapsed) => ({ pose: Math.floor(elapsed / 90) % 2 ? 'wheel2' : 'wheel1' }),
+});
+
+const hamster = definePet({
+  id: 'hamster',
+  name: '仓鼠',
+  // profile / temperament / grid / pixelSize / palette / personality 略
+  frames: { stand, walk1, walk2, sleep, wheel1, wheel2 }, // 先画这几帧就能跑起来
+  gaits: { walk: ['walk1', 'walk2'] },
+  behaviors: { extra: [wheelRun], disable: ['sunbathe'] },
+  voice: {
+    squeak: (s, vol) => s.tone({ type: 'triangle', from: 2400, to: 3100, duration: 0.06, gain: vol * 0.2 }),
+    greet: 'squeak',                         // 有人来摸时，核心播放的 greet 提示由这一声回应
+  },
+  rhythm: 'nocturnal',                       // 夜里活跃，白天犯困
+  needs: { hunger: 6 },                      // 饿得比猫快
+  routines: { wake: ['wheel-run'] },         // 睡醒先去跑轮
+});
+
+auditSpecies(hamster).borrowed; // 还有哪些内置姿势在借用别的帧：画到哪了的进度表
+```
+
+- **动作分类标签**（`ActivityTag`）：`asleep` `deep-rest` `at-ease` `filler` `reflex` `play` `exertion` `sprint` `hunting` `moving` `delighted` `thrill` `eyes-ahead` `watch-cursor` `keep-squash`。核心只按标签判断（在不在玩、是不是睡着、要不要目视前方），不按名字。
+- **台词**用 `createEmotes({ greet: ['吱!'], stuffCheeks: ['塞塞塞'] })`：可以覆盖内置台词，也可以加自己的 key，行为里 `ctx.emitEmote('stuffCheeks')` 即可。
+- **猫科的知识**（肢体语言、叫声、行为衔接）在 `felineBodyLanguage` / `felineVoice` / `felineEthogram`，另一种猫科动物可以直接复用。
+- **分层拼装素材**时用 `createRigRecorder(...).compose` 代替 `composeGrid`，会自动推导出程序化尾巴的锚点、可起伏的脊背和耳尖抖动补丁；没有尾巴的动物只拿后两样。
+
 ## 常用配置（`createPet` / `usePet`）
 
 | 参数 | 默认值 | 说明 |
@@ -138,6 +199,7 @@ attention;     // 当前在看什么：'cursor' | 'prop' | 'peer' | 'typing' | '
 | `propDrop` | 自动掉落 | `{ enabled?: boolean; interval?: [number, number] }` |
 | `speed` / `durations` | `1` / `undefined` | 整体节奏倍率（`0.25~3`）/ 单独覆盖某动作时长（ms） |
 | `metabolism` | `1` | 饥饿/无聊/理毛/社交需求的累积速度倍率（`0` 关闭需求系统） |
+| `bondRate` | `1` | 好感度（爱心）增长速度倍率（`0` 不再增长） |
 | `proceduralTail` | `true` | 程序化弹簧尾巴（关闭后回退为逐帧尾巴） |
 | `reducedMotion` | `'auto'` | `'auto'` 跟随系统「减少动态效果」（开启时宠物静止）/ `'always'` 始终静止 / `'never'` 始终播放 |
 | `zIndex` | `1000` | 图层层级 |

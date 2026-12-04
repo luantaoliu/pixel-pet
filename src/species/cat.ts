@@ -2,13 +2,18 @@ import { defineBehavior } from '../behaviors/registry';
 import { clamp, randomRange } from '../core/spring';
 import type { PetPose, PetSpeciesDefinition } from '../types';
 import { catSkins, tuxedoCatSkin } from './cat-skins';
+import { felineBodyLanguage, felineEthogram, felineVoice } from './feline';
 import { createEmotes, definePet } from './registry';
+
+/** Activities the cat brings along (on top of the shared built-in ones). */
+export type CatActivity = 'knead' | 'groom' | 'head-bunt' | 'hungry-meow' | 'chatter';
 
 /** Cat-exclusive cozy behavior: unhurried 4-phase alternating front-paw kneading ("踩奶") with soft purrs. */
 export const kneadBehavior = defineBehavior({
   id: 'knead',
   label: '踩奶',
   activity: 'knead',
+  tags: ['delighted', 'eyes-ahead'],
   relieves: { social: 0.15 },
   refractoryMs: 80_000,
   leadsTo: { 'curl-ball': 3 },
@@ -20,7 +25,6 @@ export const kneadBehavior = defineBehavior({
     ctx.startActivity('knead', randomRange(7500, 12000), { priority: 1, force: true });
     ctx.state.nextBeatAt = ctx.now + 760;
     ctx.state.beats = 0;
-    ctx.playSound('purr', 0.55);
     ctx.emitRawEmote('踩踩~', '#e07569');
   },
   step(ctx, elapsed, duration) {
@@ -34,7 +38,6 @@ export const kneadBehavior = defineBehavior({
       ctx.state.beats = beats;
       ctx.impulseSquash(-0.55);
       if (beats % 3 === 0) {
-        ctx.playSound('purr', 0.48);
         ctx.emitRawEmote('♥', '#e07569');
       }
     }
@@ -84,6 +87,7 @@ export const groomBehavior = defineBehavior({
   id: 'groom',
   label: '舔毛洗脸',
   activity: 'groom',
+  tags: ['eyes-ahead'],
   relieves: { grooming: 0.95 },
   refractoryMs: 60_000,
   leadsTo: { rest: 1.6, 'curl-ball': 1.5, sunbathe: 1.5 },
@@ -108,6 +112,7 @@ export const groomBehavior = defineBehavior({
     if (elapsed > 450 && ctx.now >= ((ctx.state.nextLickAt as number) || 0)) {
       ctx.state.nextLickAt = ctx.now + 330 / ctx.speed;
       ctx.impulseSquash(-0.32);
+      ctx.playSound('lick', 0.7);
     }
   },
   resolveVisual(ctx, elapsed, duration) {
@@ -131,6 +136,7 @@ export const headBuntBehavior = defineBehavior({
   id: 'head-bunt',
   label: '蹭蹭',
   activity: 'head-bunt',
+  tags: ['delighted', 'watch-cursor'],
   relieves: { social: 0.6 },
   refractoryMs: 55_000,
   leadsTo: { knead: 1.8, 'belly-trap': 1.4 },
@@ -170,7 +176,7 @@ export const headBuntBehavior = defineBehavior({
       ctx.setFacing(ctx.state.side as -1 | 1);
       ctx.playSound('trill', 0.9);
       ctx.emitEmote('bunt', '#e07569');
-      ctx.adjustAffection(0.05);
+      ctx.adjustAffection(0.05, 'social');
       return;
     }
 
@@ -186,7 +192,6 @@ export const headBuntBehavior = defineBehavior({
       ctx.state.rubs = rubs;
       ctx.impulseSquash(0.55);
       ctx.lunge(22);
-      if (rubs === 2) ctx.playSound('purr', 0.6);
     }
   },
   resolveVisual(ctx, elapsed) {
@@ -207,6 +212,7 @@ export const hungryMeowBehavior = defineBehavior({
   id: 'hungry-meow',
   label: '喵喵讨食',
   activity: 'hungry-meow',
+  tags: ['watch-cursor'],
   refractoryMs: 38_000,
   weight(ctx) {
     if (ctx.mood.hunger < 0.6 || ctx.mood.annoyed > 0.3) return 0;
@@ -247,6 +253,7 @@ export const chatterBehavior = defineBehavior({
   id: 'chatter',
   label: '对空咔咔',
   activity: 'chatter',
+  tags: ['play', 'hunting', 'thrill', 'watch-cursor'],
   tempo: 'active',
   relieves: { boredom: 0.2 },
   refractoryMs: 70_000,
@@ -319,6 +326,7 @@ export const catSpecies: PetSpeciesDefinition = definePet({
     walkSpeed: 44,
     chaseSpeed: 84,
     jumpSpeed: 480,
+    gallopSpeed: 112,
     bounce: { stiffness: 310, damping: 12 },
     annoyanceThreshold: 6,
     swatToysOffLedge: true,
@@ -356,8 +364,16 @@ export const catSpecies: PetSpeciesDefinition = definePet({
       slowBlink: ['眨…', '♥'],
       chatter: ['咔咔咔', '够不着…'],
       dream: ['…', '喵呜…', '梦见小鱼干'],
+      dozing: ['呼噜…', '别吵…'],
     }),
   },
+  // What makes it a cat rather than "an animal" (see feline.ts): tail and back semantics, purring,
+  // the slow blink, its calls, and the grooming-centred daily flow.
+  bodyLanguage: felineBodyLanguage,
+  voice: felineVoice,
+  ethogram: felineEthogram,
+  rhythm: 'crepuscular',
+  routines: { saveFace: 'groom' },
   behaviors: {
     extra: [kneadBehavior, groomBehavior, headBuntBehavior, hungryMeowBehavior, chatterBehavior],
     propApproaches: ['walk', 'pounce', 'sprint'],
@@ -374,7 +390,7 @@ export const catSpecies: PetSpeciesDefinition = definePet({
           }
           ctx.impulseSquash(-1.2);
           ctx.playSound('purr');
-          ctx.adjustAffection(0.06);
+          ctx.adjustAffection(0.06, 'social');
           ctx.emitRawEmote('♥♥', '#e07569');
           return true;
         }

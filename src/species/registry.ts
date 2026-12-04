@@ -1,37 +1,18 @@
+import { ACTIVITY_TAGS } from '../core/activities';
+import { POSE_FALLBACK, resolveAvailablePose } from '../render/pixel-composer';
 import type {
-  CorePetPose,
+  BuiltinPetEmotes,
+  BuiltinPetPose,
   PetEmotes,
   PetPose,
   PetSkinDefinition,
   PetSpeciesDefinition,
 } from '../types';
 
-const REQUIRED_CORE_POSES: readonly CorePetPose[] = [
-  'loaf',
-  'stand',
-  'blink',
-  'walk1',
-  'walk2',
-  'walk3',
-  'walk4',
-  'sit',
-  'sleep',
-  'dozy',
-  'alert',
-  'happy',
-  'angry',
-  'held1',
-  'held2',
-  'jump',
-  'land',
-  'crouch',
-  'swat',
-  'groom',
-  'stretch',
-  'eat',
-];
+/** The only frame a species has to draw; every other built-in pose falls back toward it. */
+const REQUIRED_POSES: readonly PetPose[] = ['stand'];
 
-export const DEFAULT_EMOTES: PetEmotes = Object.freeze({
+export const DEFAULT_EMOTES: BuiltinPetEmotes = Object.freeze({
   greet: ['♥', '♪', '打招呼'],
   purr: ['♥', 'HP+1', '♪'],
   curious: ['?', '盯…', '嗅嗅'],
@@ -59,17 +40,26 @@ export const DEFAULT_EMOTES: PetEmotes = Object.freeze({
   bellyTrap: ['反击!', '暴击!'],
   ledgePeek: ['探头…', '张望…'],
   pokeCursor: ['试探', '戳!'],
-  fetch: ['交货!', '掉落!'],
   hungry: ['饿…', '开饭?', '咕噜~'],
-  groom: ['舔舔', '理毛中'],
-  bunt: ['蹭蹭', '♥'],
   slowBlink: ['眨…', '♥'],
-  chatter: ['咔咔咔', '够不着…'],
   dream: ['…', 'zZ'],
+  stare: ['盯…'],
+  caught: ['抓到了!'],
+  missed: ['扑空…'],
+  enough: ['够了…'],
+  dozing: ['Zz…', '别吵…'],
+  bondUp: ['亲近 +1 ♥'],
+  bondMax: ['♥♥♥'],
 });
 
-export function createEmotes(overrides?: Partial<PetEmotes>): PetEmotes {
-  return Object.freeze({ ...DEFAULT_EMOTES, ...overrides });
+/**
+ * A species' lines: the defaults, with any of them replaced and any number of the species'
+ * own keys added (`createEmotes({ greet: ['吱!'], stuffCheeks: ['塞塞塞'] })`).
+ */
+export function createEmotes(
+  overrides?: Partial<BuiltinPetEmotes> & Readonly<Record<string, readonly string[]>>
+): PetEmotes {
+  return Object.freeze({ ...DEFAULT_EMOTES, ...overrides }) as PetEmotes;
 }
 
 function validateFramesAndPalette(
@@ -78,10 +68,10 @@ function validateFramesAndPalette(
   palette: Readonly<Record<string, string>>
 ): string[] {
   const errors: string[] = [];
-  for (const pose of REQUIRED_CORE_POSES) {
+  for (const pose of REQUIRED_POSES) {
     const frame = frames[pose];
     if (!frame || frame.length === 0) {
-      errors.push(`${label} missing required core pose frame "${pose}".`);
+      errors.push(`${label} missing required pose frame "${pose}".`);
     }
   }
   for (const pose of Object.keys(frames) as PetPose[]) {
@@ -116,6 +106,67 @@ export function defineSkin(skin: PetSkinDefinition): PetSkinDefinition {
 const speciesRegistry = new Map<string, PetSpeciesDefinition>();
 const extraSkinsRegistry = new Map<string, Map<string, PetSkinDefinition>>();
 
+/** Checks the optional parts of the species contract (anything omitted is fine). */
+function validateContract(definition: PetSpeciesDefinition): string[] {
+  const errors: string[] = [];
+  const checkTags = (owner: string, tags: readonly string[] | undefined) => {
+    for (const tag of tags ?? []) {
+      if (!ACTIVITY_TAGS.has(tag as never)) {
+        errors.push(`${owner} uses unknown activity tag "${tag}" (known: ${[...ACTIVITY_TAGS].join(', ')}).`);
+      }
+    }
+  };
+
+  for (const [activity, def] of Object.entries(definition.activities ?? {})) {
+    checkTags(`Species "activities.${activity}"`, def.tags);
+    if (def.visual !== undefined && typeof def.visual !== 'function') {
+      errors.push(`Species "activities.${activity}.visual" must be a function.`);
+    }
+  }
+  for (const spec of definition.behaviors?.extra ?? []) {
+    checkTags(`Behavior "${spec.id}"`, spec.tags);
+  }
+
+  for (const gait of ['walk', 'run'] as const) {
+    const cycle = definition.gaits?.[gait];
+    if (cycle !== undefined && cycle.length === 0) {
+      errors.push(`Species "gaits.${gait}" must list at least one pose (or be omitted).`);
+    }
+  }
+
+  for (const [need, minutes] of Object.entries(definition.needs ?? {})) {
+    if (typeof minutes !== 'number' || !(minutes > 0)) {
+      errors.push(`Species "needs.${need}" must be a positive number of minutes.`);
+    }
+  }
+
+  const metrics = definition.metrics;
+  if (metrics) {
+    for (const key of ['emoteY', 'shadowWidth', 'reach', 'rumpColumn'] as const) {
+      const value = metrics[key];
+      if (value !== undefined && !(value >= 0)) errors.push(`Species "metrics.${key}" must be a non-negative number.`);
+    }
+  }
+
+  const rhythm = definition.rhythm;
+  if (
+    rhythm !== undefined &&
+    rhythm !== 'crepuscular' &&
+    rhythm !== 'diurnal' &&
+    rhythm !== 'nocturnal' &&
+    !(typeof rhythm === 'object' && typeof rhythm.activity === 'function')
+  ) {
+    errors.push('Species "rhythm" must be "crepuscular", "diurnal", "nocturnal" or { activity(hour) }.');
+  }
+
+  for (const [name, entry] of Object.entries(definition.voice ?? {})) {
+    if (entry !== null && typeof entry !== 'function' && typeof entry !== 'string') {
+      errors.push(`Species "voice.${name}" must be a recipe function, the name of another sound, or null.`);
+    }
+  }
+  return errors;
+}
+
 /** Validates and freezes a PetSpeciesDefinition. */
 export function definePet(definition: PetSpeciesDefinition): PetSpeciesDefinition {
   const errors: string[] = [];
@@ -147,6 +198,7 @@ export function definePet(definition: PetSpeciesDefinition): PetSpeciesDefinitio
       definition.palette
     )
   );
+  errors.push(...validateContract(definition));
 
   if (errors.length > 0) {
     throw new Error(
@@ -155,6 +207,70 @@ export function definePet(definition: PetSpeciesDefinition): PetSpeciesDefinitio
   }
 
   return Object.freeze(definition);
+}
+
+/** What `auditSpecies` reports about a species (or one of its skins). */
+export interface SpeciesAudit {
+  speciesId: string;
+  skinId: string | null;
+  /** Poses with a frame of their own. */
+  drawn: PetPose[];
+  /** Built-in poses without a frame, and the frame that stands in for each. */
+  borrowed: Array<{ pose: BuiltinPetPose; shownAs: PetPose }>;
+  /** The species' own pose names (not part of the built-in vocabulary). */
+  custom: PetPose[];
+  /** Which optional parts of the species contract are filled in. */
+  contract: {
+    rig: { tail: boolean; spine: boolean; ears: boolean };
+    liveEyes: boolean;
+    metrics: boolean;
+    bodyLanguage: boolean;
+    voice: boolean;
+    rhythm: boolean;
+    needs: boolean;
+    ethogram: boolean;
+    activities: string[];
+  };
+}
+
+/**
+ * A progress report for whoever is drawing a new animal: which poses exist, which built-in ones
+ * still borrow another frame (and which), and which optional parts of the contract are in place.
+ * Nothing here is an error — a species runs from its very first `stand` frame.
+ */
+export function auditSpecies(species: PetSpeciesDefinition, skinId?: string): SpeciesAudit {
+  const skin = skinId ? resolveSkinForSpecies(species, skinId) : null;
+  const frames = skin?.frames ?? species.frames;
+  const rig = skin ? skin.rig : species.rig;
+  const eyeAnchors = skin?.eyeAnchors ?? species.eyeAnchors;
+  const builtin = ['stand', ...Object.keys(POSE_FALLBACK)] as BuiltinPetPose[];
+  const builtinSet = new Set<string>(builtin);
+  const drawn = (Object.keys(frames) as PetPose[]).filter(pose => !!frames[pose]);
+
+  return {
+    speciesId: species.id,
+    skinId: skin?.id ?? null,
+    drawn,
+    borrowed: builtin
+      .filter(pose => !frames[pose])
+      .map(pose => ({ pose, shownAs: resolveAvailablePose(frames, pose, species.poses) })),
+    custom: drawn.filter(pose => !builtinSet.has(pose)),
+    contract: {
+      rig: {
+        tail: !!rig?.tail && Object.keys(rig.tailAnchors).length > 0,
+        spine: Object.keys(rig?.spines ?? {}).length > 0,
+        ears: Object.keys(rig?.ears ?? {}).length > 0,
+      },
+      liveEyes: Object.keys(eyeAnchors ?? {}).length > 0,
+      metrics: !!species.metrics,
+      bodyLanguage: !!species.bodyLanguage,
+      voice: Object.keys(species.voice ?? {}).length > 0,
+      rhythm: species.rhythm !== undefined,
+      needs: Object.keys(species.needs ?? {}).length > 0,
+      ethogram: Object.keys(species.ethogram ?? {}).length > 0,
+      activities: Object.keys(species.activities ?? {}),
+    },
+  };
 }
 
 /** Registers a species so <VPet species="id" /> can instantiate it by ID. */
