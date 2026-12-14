@@ -3,6 +3,7 @@ import { ensureStylesInjected } from './inject-style';
 import { PetBrain } from './core/brain';
 import { ParticleSystem } from './core/particle-system';
 import { globalPetHub, PetHub } from './core/pet-hub';
+import { contain, layoutFor, resolveOverlap } from './core/fences';
 import { PetPhysics } from './core/physics';
 import { capturePosition, restorePosition, type PetPosition } from './core/pet-position';
 import { PlatformRegistry } from './core/platform-registry';
@@ -29,6 +30,8 @@ import {
   resolveSpeciesAndSkin,
 } from './species/registry';
 import type {
+  PlatformInput,
+  PlatformOptions,
   PetController,
   PetOptions,
   PetPose,
@@ -127,6 +130,7 @@ export function createPet(options: PetOptions = {}): PetController {
     }
     registry.setRoot(localStage);
   }
+  if (options.fences) registry.setFences(options.fences);
   if (options.platforms || options.ignore) {
     registry.setSelectors(options.platforms, options.ignore);
   }
@@ -323,12 +327,30 @@ export function createPet(options: PetOptions = {}): PetController {
     return url;
   }
 
-  function getLayout(): WorldLayout {
+  function getWorld(): WorldLayout {
     if (!cachedLayout || layoutDirty) {
       cachedLayout = registry.measure(getCanvasWidth() / 2, getCanvasHeight());
+      if (cachedLayout.fences) {
+        if (!petDrag?.moved && physics.mode !== 'arc') {
+          const previousY = physics.y;
+          resolveOverlap(cachedLayout, physics, getCanvasWidth() / 2, cachedLayout.bodyHeight!);
+          if (physics.y !== previousY && physics.mode === 'ground') physics.launchFreefall();
+        }
+        for (const prop of propManager.props) {
+          if (prop.phase === 'dragged' || prop.phase === 'carried') continue;
+          const before = prop.y;
+          resolveOverlap(cachedLayout, prop, prop.width / 2, prop.height);
+          if (before !== prop.y && prop.phase === 'grounded') prop.phase = 'falling';
+        }
+      }
       layoutDirty = false;
     }
     return cachedLayout;
+  }
+
+  function getLayout(): WorldLayout {
+    const world = getWorld();
+    return layoutFor(world, physics.x, physics.y, world.bodyHeight ?? getCanvasHeight(), physics.arcTargetSurfaceId);
   }
 
   function markLayoutDirty(): void {
@@ -676,13 +698,14 @@ export function createPet(options: PetOptions = {}): PetController {
 
     if (document.hidden) return;
 
-    const layout = getLayout();
+    const layout = petDrag?.moved ? getWorld() : getLayout();
+    if (layout.roomId && !petDrag?.moved) contain(physics, layout);
 
     const { footingLost } = physics.reconcileWithLayout(layout);
     if (footingLost) brain.onFootingLost(now);
 
     const canAutoDrop = !reducedMotion && !petDrag && !propDrag;
-    propManager.step(dt, now, layout, canAutoDrop, {
+    propManager.step(dt, now, getLayout(), canAutoDrop, {
       onLand(prop, surface, impact) {
         if (impact > 180) {
           particles.emitDust(prop.x, surface.y, clamp(impact / 600, 0.4, 1.2));
@@ -700,11 +723,12 @@ export function createPet(options: PetOptions = {}): PetController {
       onRemoved(prop, reason) {
         options.onPropRemoved?.(prop.def.id, reason);
       },
-    });
+    }, getWorld());
 
     if (!reducedMotion) {
+      const startX = physics.x, startY = physics.y;
       brain.step(dt, now, layout);
-      const landing = physics.step(dt, layout);
+      const landing = physics.step(dt, layout, startX, startY);
       if (landing) brain.onLand(landing, now, layout);
 
       if (peerHandle && petHub.peerCount > 1 && !brain.isBusyForSocial) {
@@ -903,7 +927,7 @@ export function createPet(options: PetOptions = {}): PetController {
     petDrag.lastY = event.clientY;
     petDrag.lastTime = now;
 
-    const layout = getLayout();
+    const layout = getWorld();
     physics.x = clamp(petDrag.originX + dx, layout.minX, layout.maxX);
     physics.y = clamp(petDrag.originY + dy, layout.minY, layout.floor.y);
     brain.onDragMove(petDrag.vx, petDrag.vy);
@@ -918,6 +942,8 @@ export function createPet(options: PetOptions = {}): PetController {
     suppressNextClick = released.moved || cancelled;
     if (!released.moved) return;
 
+    const world = getWorld();
+    if (world.fences) resolveOverlap(world, physics, getCanvasWidth() / 2, world.bodyHeight!);
     const fresh = !cancelled && now - released.lastTime < 90;
     brain.onDragEnd(fresh ? released.vx * 0.65 : 0, fresh ? released.vy * 0.65 : 0, now);
   }
@@ -961,7 +987,9 @@ export function createPet(options: PetOptions = {}): PetController {
       const current = layout.allSurfaces.find(s => s.id === physics.groundedSurfaceId) ?? layout.floor;
       const dir: -1 | 1 = event.key === 'ArrowLeft' ? -1 : 1;
       physics.facing = dir;
+      const start = physics.x;
       physics.perch(current, physics.x + dir * 24);
+      if (layout.fences) physics.step(0, layout, start, physics.y);
       physics.squash.impulse(0.9);
     } else if (event.key === 'ArrowUp' || event.key === ' ') {
       event.preventDefault();
@@ -1013,7 +1041,7 @@ export function createPet(options: PetOptions = {}): PetController {
     propDrag.lastY = event.clientY;
     propDrag.lastTime = now;
 
-    const layout = getLayout();
+    const layout = getWorld();
     const pt = toStageCoords(event.clientX, event.clientY);
     propManager.dragTo(prop, clamp(pt.x, 16, layout.viewportWidth - 16),
       clamp(pt.y + prop.height * 0.4, 24, layout.viewportHeight), now);
@@ -1032,6 +1060,10 @@ export function createPet(options: PetOptions = {}): PetController {
       const pt = toStageCoords(event.clientX, event.clientY);
       propManager.poke(prop, pt.x);
       return;
+    }
+    const world = getWorld();
+    if (world.fences && event.type === 'pointerup') {
+      resolveOverlap(world, prop, prop.width / 2, prop.height);
     }
     const fresh = performance.now() - drag.lastTime < 90;
     prop.phase = 'falling';
@@ -1186,16 +1218,28 @@ export function createPet(options: PetOptions = {}): PetController {
     brain.react(signal, targetX, performance.now());
   }
 
-  function addPlatform(target: HTMLElement | string, label?: string): void {
+  function addPlatform(target: PlatformInput, label?: string): void {
     registry.addPlatform(target, label);
   }
 
-  function removePlatform(target: HTMLElement | string): void {
+  function removePlatform(target: PlatformInput): void {
     registry.removePlatform(target);
   }
 
-  function setPlatforms(selectors?: string | readonly string[], ignoreSelector?: string): void {
+  function setPlatforms(selectors?: PlatformOptions, ignoreSelector?: string): void {
     registry.setSelectors(selectors, ignoreSelector);
+  }
+
+  function addFence(target: PlatformInput, label?: string): void {
+    registry.addFence(target, label);
+  }
+
+  function removeFence(target: PlatformInput): void {
+    registry.removeFence(target);
+  }
+
+  function setFences(fences?: PlatformOptions): void {
+    registry.setFences(fences);
   }
 
   function getState(): PetSnapshot {
@@ -1212,6 +1256,7 @@ export function createPet(options: PetOptions = {}): PetController {
       x: physics.x,
       y: physics.y,
       facing: physics.facing,
+      insideFence: !!layout.roomId,
       surfaceLabel: surface?.label ?? '空中',
       mood: { ...brain.mood },
       propScores: brain.propScores,
@@ -1361,10 +1406,6 @@ export function createPet(options: PetOptions = {}): PetController {
       }
     }
 
-    unsubscribePlatforms = registry.subscribe(() => {
-      markLayoutDirty();
-      syncResizeObserver();
-    });
     syncResizeObserver();
 
     window.addEventListener('pagehide', saveSession);
@@ -1376,9 +1417,17 @@ export function createPet(options: PetOptions = {}): PetController {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
+  unsubscribePlatforms = registry.subscribe(() => {
+    markLayoutDirty();
+    syncResizeObserver();
+  });
+
   // Initial perch (auto-offset when multiple pets share the same stage)
-  const layout = getLayout();
-  const initialSurface = layout.platforms[layout.platforms.length - 1] ?? layout.floor;
+  const world = getWorld();
+  const restoreLayout = savedPosition && world.fences
+    ? layoutFor(world, savedPosition.x * world.viewportWidth, savedPosition.y * world.viewportHeight, world.bodyHeight!)
+    : world;
+  const initialSurface = restoreLayout.platforms[restoreLayout.platforms.length - 1] ?? restoreLayout.floor;
   const autoX = clamp(
     initialSurface.right - 28 - petHub.peerCount * 110,
     initialSurface.left,
@@ -1386,7 +1435,12 @@ export function createPet(options: PetOptions = {}): PetController {
   );
   physics.facing = -1;
   physics.perch(initialSurface, options.initialX ?? autoX);
-  restorePosition(physics, layout, savedPosition);
+  restorePosition(physics, restoreLayout, savedPosition);
+  if (world.fences) {
+    const before = physics.y;
+    resolveOverlap(world, physics, getCanvasWidth() / 2, world.bodyHeight!);
+    if (before !== physics.y) physics.launchFreefall();
+  }
   if (sleepRemaining > 0 && physics.mode === 'ground') {
     brain.enter('sleep', sleepRemaining, performance.now(), { priority: 1, force: true });
   }
@@ -1426,6 +1480,9 @@ export function createPet(options: PetOptions = {}): PetController {
     addPlatform,
     removePlatform,
     setPlatforms,
+    addFence,
+    removeFence,
+    setFences,
     getState,
     destroy,
   };

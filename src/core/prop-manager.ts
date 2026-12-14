@@ -1,3 +1,4 @@
+import { roomAt, sweep } from './fences';
 import { getPropDefinition } from '../props/registry';
 import type { PlatformSurface, PropDefinition, PropDropConfig, WorldLayout } from '../types';
 import { clamp, pickRandom, randomRange } from './spring';
@@ -6,6 +7,7 @@ export type PropPhase = 'falling' | 'grounded' | 'dragged' | 'carried' | 'swatte
 
 export interface ActiveProp {
   uid: number;
+  unreachable?: boolean;
   def: PropDefinition;
   x: number;
   y: number;
@@ -127,7 +129,7 @@ export class PropManager {
       uid: nextPropUid++,
       def,
       x: clamp(dropX, layout.minX, layout.maxX),
-      y: -height - 8,
+      y: layout.roomId ? layout.minY : -height - 8,
       vx: randomRange(-28, 28),
       vy: 40,
       width,
@@ -250,7 +252,7 @@ export class PropManager {
   /** A falling prop about to land on the pet's head (`headTop` px above the feet, within `halfWidth`). */
   findHeadBonk(petX: number, petY: number, headTop = 46, halfWidth = 34): ActiveProp | null {
     for (const prop of this.props) {
-      if (prop.phase !== 'falling' || prop.vy < 180) continue;
+      if (prop.unreachable || prop.phase !== 'falling' || prop.vy < 180) continue;
       const dx = Math.abs(prop.x - petX);
       const dy = prop.y - (petY - headTop);
       if (dx < halfWidth && dy > -18 && dy < 22) {
@@ -261,12 +263,15 @@ export class PropManager {
   }
 
   /** Advances scheduled drops and prop physics each animation frame. */
-  step(dt: number, now: number, layout: WorldLayout, canAutoDrop: boolean, events?: PropEvents): void {
+  step(dt: number, now: number, petLayout: WorldLayout, canAutoDrop: boolean, events?: PropEvents,
+    world = petLayout): void {
     // Timed automatic prop drops
     if (this.config.enabled && canAutoDrop) {
-      const liveProps = this.props.filter(p => p.phase !== 'swatted' && p.phase !== 'consumed');
+      const liveProps = this.props.filter(p =>
+        (!world.fences || roomAt(world, p.x, p.y, p.height)?.id === petLayout.roomId) &&
+        p.phase !== 'swatted' && p.phase !== 'consumed');
       if (liveProps.length < this.config.maxActive && now >= this.nextDropAt) {
-        this.spawn(layout);
+        this.spawn(petLayout);
         this.scheduleNext(now, false);
       }
     }
@@ -280,11 +285,15 @@ export class PropManager {
         continue;
       }
 
+      const room = world.fences ? roomAt(world, prop.x, prop.y, prop.height) : undefined;
+      const layout = room?.interior ?? world;
+      prop.unreachable = !!world.fences && prop.phase !== 'carried' && room?.id !== petLayout.roomId;
       if (prop.phase === 'dragged' || prop.phase === 'carried') {
         if (prop.phase === 'dragged') prop.rotation *= Math.pow(0.08, dt);
         continue;
       }
 
+      const startX = prop.x, startY = prop.y;
       if (prop.phase === 'swatted') {
         // Flies cleanly off-screen ignoring platform collisions
         prop.vy += prop.def.physics.gravity * 0.92 * dt;
@@ -294,11 +303,19 @@ export class PropManager {
 
         const offX = prop.x < -120 || prop.x > layout.viewportWidth + 120;
         const offY = prop.y > layout.viewportHeight + 140;
-        if (offX || offY) {
+        const exited = room
+          ? prop.x < room.left || prop.x > room.right || prop.y < room.top || prop.y > room.bottom
+          : world.fences && sweep(world.fences, startX, startY, prop.x, prop.y, prop.width / 2, prop.height, world.viewportWidth);
+        if (offX || offY || exited) {
           this.props.splice(i, 1);
           events?.onRemoved?.(prop, 'swatted');
         }
         continue;
+      }
+
+      if (room) {
+        prop.x = clamp(prop.x, room.left + prop.width / 2, room.right - prop.width / 2);
+        prop.y = clamp(prop.y, room.top + prop.height, room.bottom);
       }
 
       // Reconcile grounded prop with moving/disappearing platforms
@@ -333,6 +350,7 @@ export class PropManager {
               prop.rotation *= Math.pow(0.05, dt);
             }
           }
+          if (layout.fences) this.collide(prop, layout, startX, startY);
           continue;
         }
       }
@@ -353,9 +371,22 @@ export class PropManager {
         prop.vx = -Math.abs(prop.vx) * 0.55;
       }
 
+      let roof: PlatformSurface | undefined;
+      if (room) {
+        const x = clamp(prop.x, room.left + prop.width / 2, room.right - prop.width / 2);
+        if (x !== prop.x) prop.vx *= -0.55;
+        prop.x = x;
+        if (prop.y < room.top + prop.height) {
+          prop.y = room.top + prop.height;
+          prop.vy = Math.abs(prop.vy) * 0.55;
+        }
+      } else if (layout.fences) {
+        roof = this.collide(prop, layout, startX, startY);
+      }
+
       // Check platform contact on descent
       if (prop.vy > 0) {
-        const hit = this.findSurfaceForProp(layout, prop.x, prevY, prop.y);
+        const hit = roof ?? this.findSurfaceForProp(layout, prop.x, prevY, prop.y);
         if (hit) {
           const impact = prop.vy;
           prop.y = hit.y;
@@ -407,6 +438,23 @@ export class PropManager {
     }
   }
 
+  private collide(prop: ActiveProp, layout: WorldLayout, x: number, y: number): PlatformSurface | undefined {
+    const hit = sweep(layout.fences!, x, y, prop.x, prop.y, prop.width / 2, prop.height, layout.viewportWidth);
+    if (!hit) return;
+    prop.x = hit.x;
+    prop.y = hit.y;
+    if (hit.face === 'top') return hit.fence.roof;
+    if (hit.face === 'bottom') prop.vy = Math.abs(prop.vy) * 0.5;
+    else {
+      const direction = hit.face === 'left' ? -1 : 1;
+      prop.vx = direction * Math.max(35, Math.abs(prop.vx) * 0.55);
+      if (hit.y < hit.fence.top + prop.width / 2) {
+        prop.vx = direction * Math.max(120, Math.abs(prop.vx));
+        prop.vy = Math.min(30, prop.vy);
+      }
+    }
+  }
+
   private findSurfaceForProp(
     layout: WorldLayout,
     atX: number,
@@ -414,6 +462,7 @@ export class PropManager {
     endY: number
   ): PlatformSurface | undefined {
     for (const surface of layout.allSurfaces) {
+      if (layout.fences?.some(f => f.roof === surface)) continue;
       if (atX >= surface.left - 12 && atX <= surface.right + 12) {
         if (surface.y >= startY - 2 && surface.y <= endY + 1) {
           return surface;

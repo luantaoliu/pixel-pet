@@ -146,7 +146,8 @@ attention;   // 当前在看什么：'cursor' | 'prop' | 'peer' | 'typing' | 'po
 | --- | --- | --- |
 | `petId` | 可选 | 刷新恢复位置/好感/精力；**同 ID 重复创建会自动销毁旧实例防叠加** |
 | `species` / `skin` | `'cat'` / `'tuxedo'` | 物种与毛色 |
-| `platforms` / `ignore` | `undefined` / `'[data-pet-ignore]'` | 踏板与排除区域选择器 |
+| `platforms` / `ignore` | `undefined` / `'[data-pet-ignore]'` | 踏板配置（选择器、DOM 元素或坐标矩形）与排除选择器 |
+| `fences` | `undefined` | 双向围栏配置（选择器、DOM 元素或坐标矩形） |
 | `container` / `autoDestroy` | `document.body` / `true` | 挂载容器；容器移出 DOM 自动销毁（`<keep-alive>` 设 `false` 可暂停并在恢复时续播） |
 | `sound` / `volume` | `false` / `0.32` | 8-bit 音效开关与音量 |
 | `contextMenu` / `watchTyping` | `false` / `true` | 右键菜单 / 打字互动 |
@@ -157,7 +158,29 @@ attention;   // 当前在看什么：'cursor' | 'prop' | 'peer' | 'typing' | 'po
 | `reducedMotion` | `'auto'` | `'auto'` 跟随系统「减少动态效果」/ `'always'` 始终静止 / `'never'` 始终播放 |
 | `zIndex` | `1000` | 图层层级 |
 
-完整返回方法：`walk()`、`jump()`、`sleep()`、`home()`、`triggerBehavior(id)`、`dropProp(propId?, x?)`、`react(signal, targetX?)`、`setSpecies(species, skinId?)`、`setSkin(skinId)`、`listSkins()`、`setSound(enabled, volume?)`、`setSpeed(speed)`、`setReducedMotion(mode)`、`addPlatform(target, label?)`、`removePlatform(target)`、`setPlatforms(selectors?)`、`getState()`、`destroy()`。
+完整返回方法：`walk()`、`jump()`、`sleep()`、`home()`、`triggerBehavior(id)`、`dropProp(propId?, x?)`、`react(signal, targetX?)`、`setSpecies(species, skinId?)`、`setSkin(skinId)`、`listSkins()`、`setSound(enabled, volume?)`、`setSpeed(speed)`、`setReducedMotion(mode)`、`addPlatform(target, label?)`、`removePlatform(target)`、`setPlatforms(platforms?)`、`addFence(target, label?)`、`removeFence(target)`、`setFences(fences?)`、`getState()`、`destroy()`。
+
+## 踏板和双向围栏
+
+`platforms` 用于配置普通踏板（仅使用矩形上沿），`fences` 用于配置双向围栏（独立管理，互不干扰）。两者都支持传入单个选择器、DOM 元素、坐标矩形 `{ x, y, width, height, id?, label? }`（CSS 像素，原点为容器/视口左上角）或混合数组。
+
+```ts
+const pet = createPet({
+  platforms: [
+    '.card',
+    { x: 80, y: 160, width: 220, height: 4 }
+  ],
+  fences: [
+    '.terminal',
+    { x: 360, y: 200, width: 260, height: 190, id: 'pen' }
+  ]
+});
+pet.setFences([]); // 只关闭围栏，不影响普通踏板
+```
+
+框外的宠物可在围栏顶边行走，主动跳跃可穿过矩形，落地后仍在框外。手动拖入才会切换到框内活动范围，拖出即可恢复。玩具可以单独拖动，宠物不会追逐其他区域的玩具。用 `pet.getState().insideFence` 判断宠物是否在框内。
+
+`setPlatforms` / `addPlatform` / `removePlatform` 与 `setFences` / `addFence` / `removeFence` 分别管理踏板和围栏。坐标矩形可传可选的 `id`，用于在移动/缩放后保持身份，并支持按 `id` 字符串直接移除。重叠或嵌套时只采用先匹配的围栏。
 
 ## 新增一种动物：物种契约
 

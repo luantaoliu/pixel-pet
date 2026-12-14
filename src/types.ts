@@ -841,6 +841,17 @@ export interface PropDefinition {
   accentColor: string;
 }
 
+export type PlatformConfig = {
+  label?: string;
+} & (
+  | { selector: string; element?: never; x?: never; y?: never; width?: never; height?: never; id?: never }
+  | { element: HTMLElement; selector?: never; x?: never; y?: never; width?: never; height?: never; id?: never }
+  | { selector?: never; element?: never; x: number; y: number; width: number; height: number; id?: string }
+);
+
+export type PlatformInput = string | HTMLElement | PlatformConfig;
+export type PlatformOptions = PlatformInput | readonly PlatformInput[];
+
 export interface PlatformSurface {
   id: string;
   label: string;
@@ -852,6 +863,9 @@ export interface PlatformSurface {
 }
 
 export interface WorldLayout {
+  fences?: import('./core/fences').Fence[];
+  bodyHeight?: number;
+  roomId?: string;
   viewportWidth: number;
   viewportHeight: number;
   minX: number;
@@ -908,6 +922,7 @@ export interface PetSnapshot {
   x: number;
   y: number;
   facing: -1 | 1;
+  insideFence?: boolean;
   surfaceLabel: string;
   mood: Readonly<PetMoodState>;
   /** Highest prop desirability and the score needed to interrupt autonomous activity. */
@@ -950,12 +965,18 @@ export interface PetController {
   setReducedMotion: (mode: 'auto' | 'always' | 'never') => void;
   /** 触发即时反馈（如 `'celebrate'` 放彩纸庆祝、`'happy'`、`'curious'`、`'startle'`、`'typing'`） */
   react: (signal: PetReactionSignal, targetX?: number) => void;
-  /** 动态新增一个踏板（支持 CSS 选择器如 `'.card'` 或具体 DOM 元素）；`label` 为可选显示名 */
-  addPlatform: (target: HTMLElement | string, label?: string) => void;
-  /** 动态移除一个踏板（支持 CSS 选择器如 `'.card'` 或具体 DOM 元素） */
-  removePlatform: (target: HTMLElement | string) => void;
-  /** 替换自动识别踏板的 CSS 选择器列表（传空数组则清空） */
-  setPlatforms: (selectors?: string | readonly string[], ignoreSelector?: string) => void;
+  /** 动态新增一个踏板（支持 CSS 选择器、DOM 元素或坐标矩形）；`label` 为可选显示名 */
+  addPlatform: (target: PlatformInput, label?: string) => void;
+  /** 动态移除一个踏板（支持 CSS 选择器、DOM 元素、原配置对象或坐标矩形 `id`） */
+  removePlatform: (target: PlatformInput) => void;
+  /** 替换踏板配置（传空数组则清空，不影响围栏） */
+  setPlatforms: (platforms?: PlatformOptions, ignoreSelector?: string) => void;
+  /** 动态新增一个围栏（支持 CSS 选择器、DOM 元素或坐标矩形）；`label` 为可选显示名 */
+  addFence: (target: PlatformInput, label?: string) => void;
+  /** 动态移除一个围栏（支持 CSS 选择器、DOM 元素、原配置对象或坐标矩形 `id`） */
+  removeFence: (target: PlatformInput) => void;
+  /** 替换围栏配置（传空数组则清空，不影响普通踏板） */
+  setFences: (fences?: PlatformOptions) => void;
   /** 获取宠物当前状态快照 */
   getState: () => PetSnapshot;
   /** 销毁宠物实例，移除所有 DOM、事件监听与定时器 */
@@ -970,8 +991,10 @@ export interface PetOptions {
   species?: string | PetSpeciesDefinition;
   /** 宠物毛色（不传则使用物种默认毛色；猫支持 7 款，狗支持 3 款） */
   skin?: string;
-  /** 自动识别为踏板的 CSS 选择器，如 `'.card'` 或 `['.card', '.panel']` */
-  platforms?: string | readonly string[];
+  /** 踏板配置：支持 CSS 选择器、DOM 元素、坐标矩形或混合数组（仅使用矩形上沿） */
+  platforms?: PlatformOptions;
+  /** 双向围栏配置：支持 CSS 选择器、DOM 元素、坐标矩形或混合数组（拖入后限制在框内活动） */
+  fences?: PlatformOptions;
   /** 排除不让宠物踩踏的 CSS 选择器（默认已内置 `'[data-pet-ignore]'`） */
   ignore?: string;
   /** 挂载容器：默认挂载到 `document.body` 全屏活动；传具体元素或选择器则限制在该容器内活动 */

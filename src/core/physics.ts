@@ -1,3 +1,4 @@
+import { landingX, sweep } from './fences';
 import type { PlatformSurface, WorldLayout } from '../types';
 import { clamp, DampedSpring } from './spring';
 
@@ -53,6 +54,10 @@ export class PetPhysics {
   private lastWalkFacing: -1 | 1 = -1;
   private bouncedInAir = false;
   private arc: ArcTravel | null = null;
+
+  get arcTargetSurfaceId(): string | null {
+    return this.mode === 'arc' ? this.arc?.targetSurfaceId ?? null : null;
+  }
 
   // Damped spring rig for Q-bounce feel
   readonly squash = new DampedSpring(1, 310, 12);
@@ -234,6 +239,7 @@ export class PetPhysics {
   /** Finds the highest surface beneath (atX, startY..endY). */
   findSurfaceBelow(layout: WorldLayout, atX: number, startY: number, endY: number): PlatformSurface | undefined {
     for (const surface of layout.allSurfaces) {
+      if (layout.fences?.some(f => f.roof === surface)) continue; // handled by swept contact
       if (atX >= surface.left - 8 && atX <= surface.right + 8) {
         if (surface.y >= startY - 2 && surface.y <= endY + 1) {
           return surface;
@@ -244,7 +250,9 @@ export class PetPhysics {
   }
 
   /** Advances physics & springs by dt seconds. Emits a LandingEvent on surface contact. */
-  step(dt: number, layout: WorldLayout): LandingEvent | null {
+  step(dt: number, layout: WorldLayout, startX = this.x, startY = this.y): LandingEvent | null {
+    // A planned jump owns the entire trajectory, including its landing frame.
+    const jumping = this.mode === 'arc';
     let landing: LandingEvent | null = null;
 
     if (this.mode !== 'ground') {
@@ -278,11 +286,18 @@ export class PetPhysics {
           // Target platform disappeared mid-jump: fall naturally with gravity instead of teleporting to floor!
           this.launchFreefall(0, 60);
         } else {
-          const dropHeight = Math.max(0, target.y - this.lastGroundedY);
-          this.perch(target, this.arc.endX);
-          const impactSpeed = wasPounce ? 360 : 320;
-          this.applyLandingSquash(impactSpeed);
-          landing = { surface: target, impactSpeed, dropHeight, final: true };
+          const safeX = layout.fences && !layout.fences.some(f => f.roof === target)
+            ? landingX(layout, target, this.arc.endX)
+            : this.arc.endX;
+          if (safeX === undefined) {
+            this.launchFreefall(0, 60);
+          } else {
+            const dropHeight = Math.max(0, target.y - this.lastGroundedY);
+            this.perch(target, safeX);
+            const impactSpeed = wasPounce ? 360 : 320;
+            this.applyLandingSquash(impactSpeed);
+            landing = { surface: target, impactSpeed, dropHeight, final: true };
+          }
         }
       }
     } else if (this.mode === 'air') {
@@ -329,6 +344,34 @@ export class PetPhysics {
         landing = { surface: layout.floor, impactSpeed: impact, dropHeight, final: true };
       } else {
         this.y = nextY;
+      }
+    }
+
+    if (layout.roomId && this.mode !== 'held') {
+      this.x = clamp(this.x, layout.minX, layout.maxX);
+      this.y = clamp(this.y, layout.minY, layout.floor.y);
+    }
+    if (!jumping && layout.fences && this.mode !== 'held') {
+      const hit = sweep(layout.fences, startX, startY, this.x, this.y, layout.minX, layout.bodyHeight!, layout.viewportWidth);
+      if (hit && hit.fence.roof !== landing?.surface) {
+        this.x = hit.x;
+        this.y = hit.y;
+        if (hit.face === 'top') {
+          const surface = hit.fence.roof;
+          const impactSpeed = Math.max(0, this.vy);
+          const dropHeight = Math.max(0, hit.y - this.lastGroundedY);
+          this.perch(surface, hit.x);
+          landing = { surface, impactSpeed, dropHeight, final: true };
+        } else {
+          const side = hit.face === 'left' ? -1 : hit.face === 'right' ? 1 : 0;
+          if (side) this.facing = side;
+          this.groundSpeed = 0;
+          if (this.mode !== 'ground' || landing) {
+            // Discard the arc, otherwise its next sample would jump back through the wall.
+            this.launchFreefall(side * 150, side ? 30 : Math.max(30, this.vy));
+            landing = null;
+          }
+        }
       }
     }
 

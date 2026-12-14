@@ -136,7 +136,7 @@ export class PropAI {
     this.bestPropScore = 0;
     let best: ActiveProp | null = null;
     for (const prop of this.props.props) {
-      if (prop.phase === 'consumed' || prop.phase === 'swatted') continue;
+      if (prop.unreachable || prop.phase === 'consumed' || prop.phase === 'swatted') continue;
       if (suppressedPropUids && prop.phase !== 'dragged' && suppressedPropUids.has(prop.uid)) continue;
       if (host.activity === 'curl-ball' && prop.phase !== 'dragged' && this.curlIgnoredPropUids.has(prop.uid)) {
         continue;
@@ -489,7 +489,9 @@ export class PropAI {
       : undefined;
 
     if (propSurface && propSurface.id !== currentSurface.id) {
-      const launchX = clamp(prop.x, currentSurface.left, currentSurface.right);
+      // A roof is directly reachable. Never chase a point inside its wall.
+      const launchX = layout.fences?.some(f => f.roof === propSurface)
+        ? this.physics.x : clamp(prop.x, currentSurface.left, currentSurface.right);
       const dxLaunch = launchX - this.physics.x;
       if (Math.abs(dxLaunch) > 22) {
         this.physics.facing = dxLaunch > 0 ? 1 : -1;

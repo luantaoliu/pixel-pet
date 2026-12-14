@@ -146,7 +146,8 @@ attention;   // Current focus: 'cursor' | 'prop' | 'peer' | 'typing' | 'point' |
 | --- | --- | --- |
 | `petId` | *optional* | Persists position, bond, and energy across reloads; re-creating with the same ID replaces the previous instance |
 | `species` / `skin` | `'cat'` / `'tuxedo'` | Species definition and coat skin ID |
-| `platforms` / `ignore` | `undefined` / `'[data-pet-ignore]'` | CSS selectors for climbable platforms and ignored areas |
+| `platforms` / `ignore` | `undefined` / `'[data-pet-ignore]'` | Climbable platforms (selectors, elements, or coordinate rects) and ignored selector |
+| `fences` | `undefined` | Rectangular enclosures (selectors, elements, or coordinate rects) |
 | `container` / `autoDestroy` | `document.body` / `true` | Mount target; auto-destroys when container leaves the DOM (set `false` for Vue `<keep-alive>`) |
 | `sound` / `volume` | `false` / `0.32` | Synthesized 8-bit audio toggle and volume |
 | `contextMenu` / `watchTyping` | `false` / `true` | Right-click prop menu / react to keyboard typing |
@@ -157,7 +158,29 @@ attention;   // Current focus: 'cursor' | 'prop' | 'peer' | 'typing' | 'point' |
 | `reducedMotion` | `'auto'` | `'auto'` follows OS `prefers-reduced-motion` / `'always'` / `'never'` |
 | `zIndex` | `1000` | CSS stacking layer |
 
-Controller methods: `walk()`, `jump()`, `sleep()`, `home()`, `triggerBehavior(id)`, `dropProp(propId?, x?)`, `react(signal, targetX?)`, `setSpecies(species, skinId?)`, `setSkin(skinId)`, `listSkins()`, `setSound(enabled, volume?)`, `setSpeed(speed)`, `setReducedMotion(mode)`, `addPlatform(target, label?)`, `removePlatform(target)`, `setPlatforms(selectors?)`, `getState()`, `destroy()`.
+Controller methods: `walk()`, `jump()`, `sleep()`, `home()`, `triggerBehavior(id)`, `dropProp(propId?, x?)`, `react(signal, targetX?)`, `setSpecies(species, skinId?)`, `setSkin(skinId)`, `listSkins()`, `setSound(enabled, volume?)`, `setSpeed(speed)`, `setReducedMotion(mode)`, `addPlatform(target, label?)`, `removePlatform(target)`, `setPlatforms(platforms?)`, `addFence(target, label?)`, `removeFence(target)`, `setFences(fences?)`, `getState()`, `destroy()`.
+
+## Platforms and two-way fences
+
+`platforms` defines walkable top edges; `fences` defines rectangular two-way enclosures. Both accept a CSS selector, an `HTMLElement`, a coordinate rectangle `{ x, y, width, height, id?, label? }` (CSS pixels from the container/viewport top-left), or a mixed array.
+
+```ts
+const pet = createPet({
+  platforms: [
+    '.card',
+    { x: 80, y: 160, width: 220, height: 4 }
+  ],
+  fences: [
+    '.terminal',
+    { x: 360, y: 200, width: 260, height: 190, id: 'pen' }
+  ]
+});
+pet.setFences([]); // Disable fences without affecting platforms
+```
+
+Outside pets can walk on a fence's roof and jump through the rectangle without entering it. Drag a pet inside to confine it, or drag it out to release it. Toys can be moved independently and pets ignore toys in other areas. Check `pet.getState().insideFence` for membership.
+
+Use `setPlatforms` / `addPlatform` / `removePlatform` and `setFences` / `addFence` / `removeFence` to manage platforms and fences independently. Coordinate rectangles can specify a unique `id` to preserve identity across resizes/moves and allow removal by `id` string. The first matching fence wins for overlapping or nested boxes.
 
 ## Custom Species (Species Contract)
 

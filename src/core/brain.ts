@@ -1,3 +1,4 @@
+import { landingX } from './fences';
 import { resolveSpeciesBehaviors } from '../behaviors/registry';
 import { postureLevel } from '../render/posture';
 import { NEUTRAL_SPINE } from '../render/spine-rig';
@@ -826,6 +827,18 @@ export class PetBrain implements PropAIHost, InteractionHost {
   commandWalk(layout: WorldLayout, now: number): void {
     if (this.physics.mode !== 'ground' || this.coyoteFallAt !== null) return;
     const current = layout.allSurfaces.find(s => s.id === this.physics.groundedSurfaceId) ?? layout.floor;
+    if (current.isViewportFloor && layout.fences) {
+      const passage = layout.fences.find(f => f.bottom + layout.bodyHeight! <= current.y);
+      if (passage) {
+        this.abandonPlans();
+        this.propAI.cancel();
+        this.enter('wander', Infinity, now, { force: true });
+        const right = this.physics.x < (passage.left + passage.right) / 2;
+        this.activityState.fenceWalkTo = clamp(right ? passage.right + layout.minX + 8 : passage.left - layout.minX - 8,
+          current.left, current.right);
+        return;
+      }
+    }
     const others = layout.platforms.filter(s => s.id !== current.id);
     if (others.length > 0) {
       const target = pickRandom(others);
@@ -938,18 +951,29 @@ export class PetBrain implements PropAIHost, InteractionHost {
       return;
     }
 
+    if (typeof this.activityState.fenceWalkTo === 'number' && this.physics.mode === 'ground') {
+      const dx = this.activityState.fenceWalkTo - this.physics.x;
+      this.physics.facing = dx > 0 ? 1 : -1;
+      if (!layout.fences || Math.abs(dx) < 5 || now - this.slot.startedAt > 8000 ||
+          this.physics.walkStep(this.species.personality.chaseSpeed * this.speed, dt, layout.floor)) {
+        this.enter('idle-stand', 500, now, { force: true });
+      }
+      return;
+    }
+
     if (this.pendingJump && now >= this.pendingJump.triggerAt) {
       const { surface, x, pounce } = this.pendingJump;
       this.pendingJump = null;
       const freshSurface = layout.allSurfaces.find(s => s.id === surface.id);
-      if (!freshSurface) {
+      const destination = freshSurface && layout.fences ? landingX(layout, freshSurface, x) : x;
+      if (!freshSurface || destination === undefined) {
         this.enter('idle-stand', 600, now, { priority: 1, force: true });
         return;
       }
       this.particles.emitDust(this.physics.x, this.physics.y, pounce ? 0.95 : 0.65);
       // The little sound some animals make as they hop up somewhere
       if (!pounce && freshSurface.y < this.physics.y - 30 && Math.random() < 0.3) this.playSound('hop', 0.45);
-      this.physics.launchArcJump(freshSurface, x, pounce, this.speed);
+      this.physics.launchArcJump(freshSurface, destination, pounce, this.speed);
       this.enter(pounce ? 'pounce-prop' : 'jump', 1400, now, { locked: true, priority: 3, force: true });
       return;
     }
@@ -1096,7 +1120,7 @@ export class PetBrain implements PropAIHost, InteractionHost {
   private observe(now: number): void {
     const act = this.slot.activity;
     const pointer = this.interaction.pointer;
-    const activeProp = this.props.props.find(p => p.uid === this.propAI.activePropUid);
+    const activeProp = this.props.props.find(p => !p.unreachable && p.uid === this.propAI.activePropUid);
     const noticedCursor = this.senses.observe({
       now,
       activity: act,

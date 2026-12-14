@@ -1,4 +1,5 @@
-import type { PlatformSurface, WorldLayout } from '../types';
+import { addFence } from './fences';
+import type { PlatformConfig, PlatformInput, PlatformOptions, PlatformSurface, WorldLayout } from '../types';
 
 interface RegisteredPlatform {
   id: string;
@@ -21,11 +22,106 @@ let nextPlatformId = 1;
  * 4. [data-pet-ignore] / ignoreSelector exclusions
  * 5. Both global viewport stages and local container stages
  */
+function isElement(value: unknown): value is HTMLElement {
+  return typeof value === 'object' && value !== null && 'getBoundingClientRect' in value;
+}
+
+class RegionBucket {
+  selectors: string[] = [];
+  elements = new Map<HTMLElement, string | undefined>();
+  configs = new Map<PlatformConfig, string | undefined>();
+
+  set(input?: PlatformOptions): void {
+    this.selectors = [];
+    this.elements.clear();
+    this.configs.clear();
+    const items: readonly PlatformInput[] = input == null ? [] : Array.isArray(input) ? input : [input];
+    for (const item of items) {
+      if (item) this.add(item);
+    }
+  }
+
+  add(target: PlatformInput, label?: string): boolean {
+    if (typeof target === 'string') {
+      const items = target.split(',').map(s => s.trim()).filter(Boolean);
+      let changed = false;
+      for (const sel of items) {
+        if (!this.selectors.includes(sel)) {
+          this.selectors.push(sel);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+    if (isElement(target)) {
+      const next = label;
+      if (this.elements.has(target) && this.elements.get(target) === next) return false;
+      this.elements.set(target, next);
+      return true;
+    }
+    if (target.element) {
+      const next = label ?? target.label;
+      if (this.elements.has(target.element) && this.elements.get(target.element) === next) return false;
+      this.elements.set(target.element, next);
+      return true;
+    }
+    this.configs.set(target, label ?? target.label);
+    return true;
+  }
+
+  remove(target: PlatformInput): boolean {
+    if (typeof target === 'string') {
+      const keys = new Set(target.split(',').map(s => s.trim()).filter(Boolean));
+      let changed = false;
+      const next = this.selectors.filter(s => !keys.has(s));
+      if (next.length !== this.selectors.length) {
+        this.selectors = next;
+        changed = true;
+      }
+      for (const config of [...this.configs.keys()]) {
+        if (config.selector && keys.has(config.selector)) {
+          this.configs.delete(config);
+          changed = true;
+        } else if (config.id && keys.has(config.id)) {
+          this.configs.delete(config);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+    if (isElement(target)) return this.elements.delete(target);
+    if (target.element) return this.elements.delete(target.element);
+    if (this.configs.delete(target)) return true;
+    if (target.id) {
+      for (const config of [...this.configs.keys()]) {
+        if (config.id === target.id) {
+          this.configs.delete(config);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  hasAny(): boolean {
+    return this.selectors.length > 0 || this.elements.size > 0 || this.configs.size > 0;
+  }
+
+  allSelectors(): string[] {
+    const out = [...this.selectors];
+    for (const config of this.configs.keys()) {
+      if (config.selector) out.push(config.selector);
+    }
+    return out;
+  }
+}
+
 export class PlatformRegistry {
   private entries = new Map<HTMLElement, RegisteredPlatform>();
   private elementIds = new WeakMap<HTMLElement, string>();
   private listeners = new Set<LayoutListener>();
-  private selectors: string[] = [];
+  private platformBucket = new RegionBucket();
+  private fenceBucket = new RegionBucket();
   private ignoreSelector = '[data-pet-ignore]';
   private rootEl: HTMLElement | null = null;
 
@@ -44,21 +140,9 @@ export class PlatformRegistry {
     this.notify();
   }
 
-  /** Configures CSS selectors for zero-intrusion automatic platform discovery. */
-  setSelectors(selectors: string | readonly string[] | undefined, ignoreSelector?: string): void {
-    if (!selectors) {
-      this.selectors = [];
-    } else if (typeof selectors === 'string') {
-      this.selectors = selectors
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
-    } else {
-      this.selectors = selectors
-        .flatMap(s => s.split(','))
-        .map(s => s.trim())
-        .filter(Boolean);
-    }
+  /** Replace declarative platforms without touching fences or registered elements. */
+  setSelectors(input?: PlatformOptions, ignoreSelector?: string): void {
+    this.platformBucket.set(input);
     if (ignoreSelector !== undefined) {
       this.ignoreSelector = ignoreSelector.trim()
         ? `[data-pet-ignore], ${ignoreSelector.trim()}`
@@ -67,51 +151,56 @@ export class PlatformRegistry {
     this.notify();
   }
 
-  /** Adds a platform by CSS selector (e.g. '.card') or concrete HTMLElement. */
-  addPlatform(target: HTMLElement | string, label?: string): void {
-    if (typeof target === 'string') {
-      const items = target
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
-      let changed = false;
-      for (const sel of items) {
-        if (!this.selectors.includes(sel)) {
-          this.selectors.push(sel);
-          changed = true;
-        }
-      }
-      if (changed) this.notify();
-      return;
-    }
-    this.register(target, label ?? '', true);
+  /** Replace rectangular fences without touching normal platforms. */
+  setFences(input?: PlatformOptions): void {
+    this.fenceBucket.set(input);
+    this.notify();
   }
 
-  /** Removes a platform by CSS selector (e.g. '.card') or concrete HTMLElement. */
-  removePlatform(target: HTMLElement | string): void {
-    if (typeof target === 'string') {
-      const toRemove = new Set(
-        target
-          .split(',')
-          .map(s => s.trim())
-          .filter(Boolean)
-      );
-      const next = this.selectors.filter(s => !toRemove.has(s));
-      if (next.length !== this.selectors.length) {
-        this.selectors = next;
-        this.notify();
-      }
+  /** Adds a platform by CSS selector, HTMLElement, or coordinate rect. */
+  addPlatform(target: PlatformInput, label?: string): void {
+    if (isElement(target)) {
+      this.register(target, label ?? '', true);
       return;
     }
-    this.unregister(target);
+    if (typeof target !== 'string' && target.element) {
+      this.register(target.element, label ?? target.label ?? '', true);
+      return;
+    }
+    if (this.platformBucket.add(target, label)) this.notify();
+  }
+
+  /** Removes a platform by CSS selector, HTMLElement, config object, or rect id. */
+  removePlatform(target: PlatformInput): void {
+    if (isElement(target)) {
+      this.unregister(target);
+      if (this.platformBucket.remove(target)) this.notify();
+      return;
+    }
+    if (typeof target !== 'string' && target.element) {
+      this.unregister(target.element);
+      if (this.platformBucket.remove(target)) this.notify();
+      return;
+    }
+    if (this.platformBucket.remove(target)) this.notify();
+  }
+
+  /** Adds a fence by CSS selector, HTMLElement, or coordinate rect. */
+  addFence(target: PlatformInput, label?: string): void {
+    if (this.fenceBucket.add(target, label)) this.notify();
+  }
+
+  /** Removes a fence by CSS selector, HTMLElement, config object, or rect id. */
+  removeFence(target: PlatformInput): void {
+    if (this.fenceBucket.remove(target)) this.notify();
   }
 
   hasSelectors(): boolean {
-    return this.selectors.length > 0;
+    return this.platformBucket.hasAny();
   }
 
   getSelectors(): readonly string[] {
-    return this.selectors;
+    return this.platformBucket.selectors;
   }
 
   register(element: HTMLElement, label: string, enabled = true): void {
@@ -170,9 +259,12 @@ export class PlatformRegistry {
         list.add(entry.element);
       }
     }
+    for (const el of [...this.platformBucket.elements.keys(), ...this.fenceBucket.elements.keys()]) {
+      if (el.isConnected && !this.isIgnored(el)) list.add(el);
+    }
     if (typeof document !== 'undefined') {
       const scopeRoot: ParentNode = this.rootEl ?? document;
-      for (const sel of this.selectors) {
+      for (const sel of [...this.platformBucket.allSelectors(), ...this.fenceBucket.allSelectors()]) {
         try {
           scopeRoot.querySelectorAll<HTMLElement>(sel).forEach(el => {
             if (!this.isIgnored(el)) list.add(el);
@@ -246,13 +338,16 @@ export class PlatformRegistry {
       if (!entry.enabled) continue;
       pushElement(entry.element, entry.id, entry.label);
     }
+    for (const [el, label] of this.platformBucket.elements) {
+      pushElement(el, this.getStableElementId(el), label || el.dataset.petPlatform?.trim() || el.getAttribute('aria-label') || '平台');
+    }
 
     const queryRoot: ParentNode | null =
       isLocal ? this.rootEl : typeof document !== 'undefined' ? document : null;
 
     if (queryRoot) {
       // 2. CSS selector auto-discovered platforms (<VPetProvider :platforms="[...]">)
-      for (const sel of this.selectors) {
+      for (const sel of this.platformBucket.selectors) {
         try {
           queryRoot.querySelectorAll<HTMLElement>(sel).forEach(el => {
             const label = el.dataset.petPlatform?.trim() || el.getAttribute('aria-label') || sel;
@@ -271,8 +366,6 @@ export class PlatformRegistry {
       });
     }
 
-    platforms.sort((a, b) => a.y - b.y);
-
     const floor: PlatformSurface = {
       id: VIEWPORT_FLOOR_ID,
       label: isLocal ? '容器底部' : '屏幕底部',
@@ -283,7 +376,7 @@ export class PlatformRegistry {
       isViewportFloor: true,
     };
 
-    return {
+    const world: WorldLayout = {
       viewportWidth: stageW,
       viewportHeight: stageH,
       minX,
@@ -291,8 +384,74 @@ export class PlatformRegistry {
       minY,
       platforms,
       floor,
-      allSurfaces: [...platforms, floor],
+      allSurfaces: [],
     };
+    const addBox = (id: string, element: HTMLElement | null, label: string, left: number,
+      top: number, width: number, height: number, fence: boolean) => {
+      if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+      const right = left + width;
+      const surface = {
+        element, id, label, y: top, isViewportFloor: false,
+        left: Math.max(minX, left), right: Math.min(maxX, right)
+      };
+      if (fence) addFence(world, surface, left, right, top + height, petHalfWidth, petHeight);
+      else if (surface.left < surface.right && top >= 28 && top <= stageH - 14) platforms.push(surface);
+    };
+    const pushFenceElement = (el: HTMLElement, label?: string) => {
+      if (el.isConnected === false || (isLocal && typeof this.rootEl!.contains === 'function' && !this.rootEl!.contains(el)) || this.isIgnored(el)) return;
+      const rect = el.getBoundingClientRect();
+      addBox(this.getStableElementId(el), el, label || el.getAttribute?.('aria-label') || '围栏',
+        rect.left - originX, rect.top - originY, rect.right - rect.left, rect.bottom - rect.top, true);
+    };
+    const fromSelector = (selector: string, fence: boolean, label?: string) => {
+      if (!queryRoot) return;
+      let elements: NodeListOf<HTMLElement>;
+      try { elements = queryRoot.querySelectorAll<HTMLElement>(selector); } catch { return; }
+      for (const el of elements) {
+        if (this.isIgnored(el)) continue;
+        if (!fence) pushElement(el, this.getStableElementId(el), label || selector);
+        else pushFenceElement(el, label);
+      }
+    };
+    const applyConfigs = (bucket: RegionBucket, fence: boolean) => {
+      const kind = fence ? 'fence' : 'platform';
+      for (const [config, label] of bucket.configs) {
+        if (config.selector !== undefined) fromSelector(config.selector, fence, label);
+        else if (!config.element) {
+          const { x, y, width, height } = config;
+          const id = 'rect:' + (config.id || [kind, x, y, width, height].join(':'));
+          addBox(id, null, label || (fence ? '围栏' : '平台'), x, y, width, height, fence);
+        }
+      }
+    };
+    applyConfigs(this.platformBucket, false);
+    for (const [el, label] of this.fenceBucket.elements) pushFenceElement(el, label);
+    for (const selector of this.fenceBucket.selectors) fromSelector(selector, true);
+    applyConfigs(this.fenceBucket, true);
+    if (world.fences) {
+      // The sprite canvas includes headroom for ears and the animated tail.
+      // Preserve full canvas bounds indoors, but use the walking body under a roof.
+      world.bodyHeight = Math.ceil(petHeight * 0.85);
+      for (const f of world.fences) {
+        for (let i = platforms.length - 1; i >= 0; i--) {
+          const p = platforms[i];
+          if (p === f.roof) continue;
+          if (p.element && p.element === f.roof.element) platforms.splice(i, 1);
+          else if (p.y > f.top && p.y <= f.bottom && p.left >= f.left && p.right <= f.right) {
+            platforms.splice(i, 1);
+            if (p.y >= f.interior.minY && p.y < f.bottom) {
+              const left = Math.max(p.left, f.interior.minX), right = Math.min(p.right, f.interior.maxX);
+              if (left <= right) f.interior.platforms.push({ ...p, left, right });
+            }
+          }
+        }
+        f.interior.platforms.sort((a, b) => a.y - b.y);
+        f.interior.allSurfaces = [...f.interior.platforms, f.interior.floor];
+      }
+    }
+    platforms.sort((a, b) => a.y - b.y);
+    world.allSurfaces = [...platforms, floor];
+    return world;
   }
 
   private isIgnored(el: HTMLElement): boolean {
